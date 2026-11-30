@@ -547,6 +547,10 @@ export const FiveSAudits: React.FC<FiveSAuditsProps> = ({
           updatedPlanos.push(existingPlan);
         } else {
           const reqMatched = requisitos.find(r => r.id === calcItem.requisitoId);
+          const cycleMatched = ciclos.find(c => c.id === selectedCycleId) ||
+            ciclos.find(c => c.dataInicio && c.dataFim && auditDate >= c.dataInicio && auditDate <= c.dataFim);
+          const reqLabel = reqMatched ? `${reqMatched.codigo}${reqMatched.nome ? ` - ${reqMatched.nome}` : ''}` : 'Não identificado';
+          const cycleLabel = cycleMatched?.nome || (selectedCycleId === 'ciclo-1' ? 'Ciclo Padrão' : 'Sem Ciclo');
           const findingText = `Desvio identificado no requisito ${reqMatched?.codigo}: ${reqMatched?.descricao}. Observação: ${itemToSave.observacoes || 'Sem observações'}`;
           updatedPlanos.push({
             id: planoId,
@@ -561,7 +565,14 @@ export const FiveSAudits: React.FC<FiveSAuditsProps> = ({
             fotosCorrecao: [],
             comentarios: ["Plano de ação corretivo gerado automaticamente pelo sistema de auditoria 5S."],
             historico: [
-              { data: auditDate, usuario: auditorName, acao: "Criação", detalhes: "Criado automaticamente por desvio em auditoria" }
+              {
+                data: auditDate,
+                usuario: auditorName,
+                acao: "Criação",
+                detalhes: "Criado automaticamente por desvio em auditoria",
+                requisito: reqLabel,
+                ciclo: cycleLabel
+              }
             ]
           });
         }

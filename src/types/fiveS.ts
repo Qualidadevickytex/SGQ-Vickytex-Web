@@ -112,6 +112,8 @@ export interface PlanoAcao5S {
     usuario: string;
     acao: string;
     detalhes: string;
+    requisito?: string;
+    ciclo?: string;
   }[];
 }
 

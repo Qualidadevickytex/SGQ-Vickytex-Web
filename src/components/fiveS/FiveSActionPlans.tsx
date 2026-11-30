@@ -22,7 +22,11 @@ import {
   LayoutList,
   LayoutGrid,
   Trash2,
-  History
+  History,
+  ZoomIn,
+  ChevronLeft,
+  ChevronRight,
+  Image as ImageIcon
 } from 'lucide-react';
 import { 
   Setor5S, 
@@ -31,10 +35,11 @@ import {
   Fotografia5S, 
   PlanoAcao5S,
   Auditoria5S,
-  Senso5S
+  Senso5S,
+  CicloAuditoria
 } from '../../types/fiveS';
 import { compressImage } from '../../utils/imageCompressor';
-import { getEffectivePlanStatus, getLocalTodayIso } from '../../utils/fiveSStore';
+import { getCiclos, getEffectivePlanStatus, getFotografias, getLocalTodayIso } from '../../utils/fiveSStore';
 import { FiveSCameraModal } from './FiveSCameraModal';
 
 interface FiveSActionPlansProps {
@@ -43,6 +48,8 @@ interface FiveSActionPlansProps {
   auditorias: Auditoria5S[];
   setores: Setor5S[];
   requisitos: Requisito5S[];
+  ciclos?: CicloAuditoria[];
+  fotos?: Fotografia5S[];
   onUpdatePlanos: (data: PlanoAcao5S[]) => void;
   onAddLog: (action: string, details: string) => void;
   canModify: boolean;
@@ -55,6 +62,8 @@ export const FiveSActionPlans: React.FC<FiveSActionPlansProps> = ({
   auditorias,
   setores,
   requisitos,
+  ciclos: propCiclos,
+  fotos: propFotos,
   onUpdatePlanos,
   onAddLog,
   canModify,
@@ -84,6 +93,10 @@ export const FiveSActionPlans: React.FC<FiveSActionPlansProps> = ({
   const [newComment, setNewComment] = useState('');
   const [correctionPhotos, setCorrectionPhotos] = useState<string[]>([]);
   const [isLiveCameraOpen, setIsLiveCameraOpen] = useState(false);
+  const [photoPreviewState, setPhotoPreviewState] = useState<{
+    items: { url: string; legenda?: string; origem: string }[];
+    index: number;
+  } | null>(null);
 
   useEffect(() => {
     UserRepository.findAll().then((res) => {
@@ -184,6 +197,111 @@ export const FiveSActionPlans: React.FC<FiveSActionPlansProps> = ({
   };
 
   const actorName = user?.name || user?.email || currentUserName;
+  const availableCiclos = useMemo(
+    () => (Array.isArray(propCiclos) && propCiclos.length > 0 ? propCiclos : getCiclos()),
+    [propCiclos]
+  );
+  const availableFotos = useMemo(
+    () => (Array.isArray(propFotos) ? propFotos : getFotografias()),
+    [propFotos]
+  );
+
+  const getAuditPhotosForPlan = (plan: PlanoAcao5S | null): { url: string; legenda: string }[] => {
+    if (!plan) return [];
+    const audit = auditorias.find(a => a.id === plan.auditoriaId);
+    if (!audit) return [];
+
+    const req = requisitos.find(r => r.id === plan.requisitoId || r.codigo === plan.requisitoId);
+    const reqId = req?.id || plan.requisitoId;
+    const reqCode = req?.codigo || '';
+    const auditItem = itens.find(
+      it => (it.auditoriaId === audit.id || (audit.codigo && it.auditoriaId === audit.codigo)) &&
+            (it.requisitoId === reqId || (reqCode && it.requisitoId === reqCode))
+    );
+
+    const seenUrls = new Set<string>();
+    const result: { url: string; legenda: string }[] = [];
+
+    availableFotos.forEach(f => {
+      const sameAudit = f.auditoriaId === audit.id || (audit.codigo && f.auditoriaId === audit.codigo);
+      if (!sameAudit || !f.url) return;
+      const sameReq =
+        f.requisitoId === reqId ||
+        (reqCode && f.requisitoId === reqCode) ||
+        (auditItem && f.itemAuditadoId === auditItem.id);
+      if (sameReq && !seenUrls.has(f.url)) {
+        seenUrls.add(f.url);
+        result.push({ url: f.url, legenda: f.legenda || 'Evidência fotográfica da auditoria' });
+      }
+    });
+
+    if (result.length === 0 && audit.fotosMapa && audit.fotosMapa.length > 0 && audit.fotos && audit.fotos.length > 0) {
+      audit.fotosMapa.forEach(m => {
+        if (m.requisitoId === reqId || (reqCode && m.requisitoId === reqCode)) {
+          const url = audit.fotos?.[m.index];
+          if (url && !seenUrls.has(url)) {
+            seenUrls.add(url);
+            result.push({ url, legenda: m.legenda || 'Evidência fotográfica da auditoria' });
+          }
+        }
+      });
+    }
+
+    const anyAuditPhotosInTable = availableFotos.some(
+      f => f.auditoriaId === audit.id || (audit.codigo && f.auditoriaId === audit.codigo)
+    );
+    if (
+      result.length === 0 &&
+      !anyAuditPhotosInTable &&
+      (!audit.fotosMapa || audit.fotosMapa.length === 0) &&
+      audit.fotos &&
+      audit.fotos.length > 0
+    ) {
+      const auditActiveReqs = requisitos.filter(
+        r => r.ativo && (r.setoresAplicaveis.includes('TODOS') || r.setoresAplicaveis.includes(audit.setorId || ''))
+      );
+      const nonConfOrObsReqs = auditActiveReqs.filter(r => {
+        const itm = itens.find(
+          i => (i.auditoriaId === audit.id || (audit.codigo && i.auditoriaId === audit.codigo)) &&
+               (i.requisitoId === r.id || i.requisitoId === r.codigo)
+        );
+        return itm && (itm.observacoes?.trim() || itm.avaliacao !== 'Atende Totalmente');
+      });
+      const reqIdx = nonConfOrObsReqs.findIndex(r => r.id === reqId || (reqCode && r.codigo === reqCode));
+      if (nonConfOrObsReqs.length <= 1) {
+        audit.fotos.forEach((url, idx) => {
+          if (url && !seenUrls.has(url)) {
+            seenUrls.add(url);
+            result.push({ url, legenda: `Evidência fotográfica ${idx + 1}` });
+          }
+        });
+      } else if (reqIdx >= 0 && nonConfOrObsReqs.length === audit.fotos.length) {
+        const url = audit.fotos[reqIdx];
+        if (url && !seenUrls.has(url)) {
+          seenUrls.add(url);
+          result.push({ url, legenda: 'Evidência fotográfica da auditoria' });
+        }
+      }
+    }
+
+    return result;
+  };
+
+  const resolvePlanRequisitoCiclo = (plan: PlanoAcao5S | null) => {
+    if (!plan) return { requisito: '-', ciclo: '-' };
+    const req = requisitos.find(r => r.id === plan.requisitoId);
+    const reqLabel = req ? `${req.codigo}${req.nome ? ` - ${req.nome}` : ''}` : 'Não identificado';
+
+    const audit = auditorias.find(a => a.id === plan.auditoriaId);
+    let cycleMatch = audit?.cicloId ? availableCiclos.find(c => c.id === audit.cicloId) : undefined;
+    if (!cycleMatch && audit?.dataAuditoria) {
+      cycleMatch = availableCiclos.find(
+        c => c.dataInicio && c.dataFim && audit.dataAuditoria >= c.dataInicio && audit.dataAuditoria <= c.dataFim
+      );
+    }
+    const cycleLabel = cycleMatch?.nome || (audit?.cicloId === 'ciclo-1' ? 'Ciclo Padrão' : 'Sem Ciclo');
+    return { requisito: reqLabel, ciclo: cycleLabel };
+  };
 
   // Setores atrelados ao usuário logado (setor primário, setores adicionais e matriz de acessos 5S)
   const userTiedSectors = React.useMemo(() => {
@@ -304,6 +422,7 @@ export const FiveSActionPlans: React.FC<FiveSActionPlansProps> = ({
     if (!editingPlan) return;
     const removedComment = editingPlan.comentarios[idxToDelete];
     const updatedComentarios = editingPlan.comentarios.filter((_, i) => i !== idxToDelete);
+    const planContext = resolvePlanRequisitoCiclo(editingPlan);
     const updatedPlan: PlanoAcao5S = {
       ...editingPlan,
       comentarios: updatedComentarios,
@@ -315,14 +434,16 @@ export const FiveSActionPlans: React.FC<FiveSActionPlansProps> = ({
           acao: "Exclusão de Comentário",
           detalhes: removedComment
             ? `Comentário removido: "${truncateForLog(removedComment, 100)}"`
-            : "Comentário removido do histórico do plano de ação 5S."
+            : "Comentário removido do histórico do plano de ação 5S.",
+          requisito: planContext.requisito,
+          ciclo: planContext.ciclo
         }
       ]
     };
     setEditingPlan(updatedPlan);
     const updatedList = planos.map(p => p.id === editingPlan.id ? updatedPlan : p);
     onUpdatePlanos(updatedList);
-    onAddLog('Excluiu Comentário', `Comentário excluído do plano de ação 5S #${editingPlan.id}`);
+    onAddLog('Excluiu Comentário', `Comentário excluído do plano de ação 5S #${editingPlan.id} (Requisito: ${planContext.requisito} | Ciclo: ${planContext.ciclo})`);
     setConfirmDeleteCommentIdx(null);
   };
 
@@ -424,6 +545,8 @@ export const FiveSActionPlans: React.FC<FiveSActionPlansProps> = ({
       ? changeDetails.map(d => `• ${d}`).join('\n')
       : '• Registro conferido e salvo novamente sem alterações nos campos.';
 
+    const planContext = resolvePlanRequisitoCiclo(editingPlan);
+
     const updatedPlan: PlanoAcao5S = {
       ...editingPlan,
       descricao: fixedDesvio,
@@ -443,7 +566,9 @@ export const FiveSActionPlans: React.FC<FiveSActionPlansProps> = ({
           data: getLocalDateTimeStamp(),
           usuario: actorName,
           acao: changeDetails.length > 0 ? "Atualização" : "Revalidação",
-          detalhes: logSummary
+          detalhes: logSummary,
+          requisito: planContext.requisito,
+          ciclo: planContext.ciclo
         }
       ]
     };
@@ -451,7 +576,7 @@ export const FiveSActionPlans: React.FC<FiveSActionPlansProps> = ({
     const updatedList = planos.map(p => p.id === editingPlan.id ? updatedPlan : p);
     onUpdatePlanos(updatedList);
 
-    onAddLog('Plano de Ação 5S', `Atualizou plano de ação ${editingPlan.id} (${finalStatus})`);
+    onAddLog('Plano de Ação 5S', `Atualizou plano de ação ${editingPlan.id} | Requisito: ${planContext.requisito} | Ciclo: ${planContext.ciclo} (${finalStatus})`);
     alert("Plano de Ação atualizado com sucesso!");
     setEditingPlan(null);
   };
@@ -1055,9 +1180,49 @@ export const FiveSActionPlans: React.FC<FiveSActionPlansProps> = ({
                 </div>
               )}
 
-              <div className="space-y-1 bg-slate-50 dark:bg-slate-950 p-3 rounded-lg border border-slate-100 dark:border-slate-850">
-                <span className="text-[9px] uppercase font-bold text-slate-400 block">Desvio Apontado (Auditoria)</span>
-                <p className="font-bold text-slate-700 dark:text-slate-300 leading-relaxed mt-0.5">{planDesvio}</p>
+              <div className="space-y-2.5 bg-slate-50 dark:bg-slate-950 p-3 rounded-lg border border-slate-100 dark:border-slate-850">
+                <div>
+                  <span className="text-[9px] uppercase font-bold text-slate-400 block">Desvio Apontado (Auditoria)</span>
+                  <p className="font-bold text-slate-700 dark:text-slate-300 leading-relaxed mt-0.5">{planDesvio}</p>
+                </div>
+
+                {(() => {
+                  const auditItemPhotos = getAuditPhotosForPlan(editingPlan);
+                  if (auditItemPhotos.length === 0) return null;
+                  return (
+                    <div className="pt-2 border-t border-slate-200/70 dark:border-slate-800">
+                      <span className="flex items-center gap-1 text-[9px] uppercase font-bold text-slate-400 mb-1.5">
+                        <ImageIcon className="w-3 h-3 text-[#0B3A63] dark:text-sky-400" />
+                        <span>Fotos do Item na Auditoria ({auditItemPhotos.length}) · clique para ampliar</span>
+                      </span>
+                      <div className="flex flex-wrap gap-2">
+                        {auditItemPhotos.map((pht, idx) => (
+                          <button
+                            key={idx}
+                            type="button"
+                            onClick={() =>
+                              setPhotoPreviewState({
+                                items: auditItemPhotos.map(p => ({
+                                  url: p.url,
+                                  legenda: p.legenda,
+                                  origem: 'Foto do Desvio (Auditoria)'
+                                })),
+                                index: idx
+                              })
+                            }
+                            className="relative group w-16 h-16 rounded-lg overflow-hidden border border-slate-200 dark:border-slate-700 bg-slate-900 shrink-0 shadow-xs cursor-pointer hover:ring-2 hover:ring-[#0B3A63] dark:hover:ring-sky-400 transition-all"
+                            title={pht.legenda || 'Clique para visualizar foto ampliada'}
+                          >
+                            <img src={pht.url} alt={pht.legenda || `Foto do desvio ${idx + 1}`} className="w-full h-full object-cover" />
+                            <span className="absolute inset-0 bg-slate-950/0 group-hover:bg-slate-950/35 flex items-center justify-center transition-colors">
+                              <ZoomIn className="w-4 h-4 text-white opacity-0 group-hover:opacity-100 transition-opacity drop-shadow" />
+                            </span>
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  );
+                })()}
               </div>
 
               <div className="space-y-1">
@@ -1190,13 +1355,33 @@ export const FiveSActionPlans: React.FC<FiveSActionPlansProps> = ({
 
                   <div className="flex flex-wrap gap-2">
                     {correctionPhotos.map((photo, pIdx) => (
-                      <div key={pIdx} className="relative group w-14 h-14 rounded-lg overflow-hidden border border-slate-300 dark:border-slate-700 bg-black shrink-0 shadow-xs">
+                      <div
+                        key={pIdx}
+                        onClick={() =>
+                          setPhotoPreviewState({
+                            items: correctionPhotos.map((url, idx) => ({
+                              url,
+                              legenda: `Evidência de correção ${idx + 1}`,
+                              origem: 'Evidência de Correção'
+                            })),
+                            index: pIdx
+                          })
+                        }
+                        className="relative group w-14 h-14 rounded-lg overflow-hidden border border-slate-300 dark:border-slate-700 bg-black shrink-0 shadow-xs cursor-pointer hover:ring-2 hover:ring-amber-500 transition-all"
+                        title="Clique para visualizar foto ampliada"
+                      >
                         <img src={photo} className="w-full h-full object-cover" alt="Correction" />
+                        <span className="absolute inset-0 bg-slate-950/0 group-hover:bg-slate-950/30 flex items-center justify-center transition-colors pointer-events-none">
+                          <ZoomIn className="w-3.5 h-3.5 text-white opacity-0 group-hover:opacity-100 transition-opacity drop-shadow" />
+                        </span>
                         {hasAccessToFillEditingPlan && (
                           <button
                             type="button"
-                            onClick={() => handleRemoveCorrectionPhoto(pIdx)}
-                            className="absolute top-1 right-1 bg-rose-600 hover:bg-rose-700 text-white rounded-full p-1 shadow-md transition-all"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              handleRemoveCorrectionPhoto(pIdx);
+                            }}
+                            className="absolute top-1 right-1 bg-rose-600 hover:bg-rose-700 text-white rounded-full p-1 shadow-md transition-all cursor-pointer"
                             title="Remover foto"
                           >
                             <X className="w-2.5 h-2.5" />
@@ -1289,40 +1474,53 @@ export const FiveSActionPlans: React.FC<FiveSActionPlansProps> = ({
                   </p>
                 ) : (
                   <div className="space-y-2 max-h-48 overflow-y-auto pr-1">
-                    {[...editingPlan.historico].reverse().map((entry, hIdx) => {
-                      const badgeTone =
-                        entry.acao === 'Criação'
-                          ? 'bg-blue-50 text-blue-700 border-blue-200 dark:bg-blue-950/40 dark:text-blue-300 dark:border-blue-800'
-                          : entry.acao === 'Status Automático'
-                            ? 'bg-rose-50 text-rose-700 border-rose-200 dark:bg-rose-950/40 dark:text-rose-300 dark:border-rose-800'
-                            : entry.acao === 'Exclusão de Comentário'
-                              ? 'bg-amber-50 text-amber-700 border-amber-200 dark:bg-amber-950/40 dark:text-amber-300 dark:border-amber-800'
-                              : 'bg-emerald-50 text-emerald-700 border-emerald-200 dark:bg-emerald-950/40 dark:text-emerald-300 dark:border-emerald-800';
+                    {(() => {
+                      const fallbackContext = resolvePlanRequisitoCiclo(editingPlan);
+                      return [...editingPlan.historico].reverse().map((entry, hIdx) => {
+                        const badgeTone =
+                          entry.acao === 'Criação'
+                            ? 'bg-blue-50 text-blue-700 border-blue-200 dark:bg-blue-950/40 dark:text-blue-300 dark:border-blue-800'
+                            : entry.acao === 'Status Automático'
+                              ? 'bg-rose-50 text-rose-700 border-rose-200 dark:bg-rose-950/40 dark:text-rose-300 dark:border-rose-800'
+                              : entry.acao === 'Exclusão de Comentário'
+                                ? 'bg-amber-50 text-amber-700 border-amber-200 dark:bg-amber-950/40 dark:text-amber-300 dark:border-amber-800'
+                                : 'bg-emerald-50 text-emerald-700 border-emerald-200 dark:bg-emerald-950/40 dark:text-emerald-300 dark:border-emerald-800';
+                        const entryReq = entry.requisito || fallbackContext.requisito;
+                        const entryCiclo = entry.ciclo || fallbackContext.ciclo;
 
-                      return (
-                        <div
-                          key={hIdx}
-                          className="bg-slate-50 dark:bg-slate-950/40 p-2.5 rounded-lg border border-slate-100 dark:border-slate-800/80 space-y-1.5"
-                        >
-                          <div className="flex items-center justify-between gap-2 flex-wrap">
-                            <div className="flex items-center gap-1.5 min-w-0">
-                              <span className={`px-1.5 py-0.5 rounded text-[9px] font-bold border uppercase tracking-wide shrink-0 ${badgeTone}`}>
-                                {entry.acao}
-                              </span>
-                              <span className="text-[11px] font-bold text-slate-700 dark:text-slate-200 truncate">
-                                {entry.usuario || 'Sistema'}
+                        return (
+                          <div
+                            key={hIdx}
+                            className="bg-slate-50 dark:bg-slate-950/40 p-2.5 rounded-lg border border-slate-100 dark:border-slate-800/80 space-y-1.5"
+                          >
+                            <div className="flex items-center justify-between gap-2 flex-wrap">
+                              <div className="flex items-center gap-1.5 min-w-0">
+                                <span className={`px-1.5 py-0.5 rounded text-[9px] font-bold border uppercase tracking-wide shrink-0 ${badgeTone}`}>
+                                  {entry.acao}
+                                </span>
+                                <span className="text-[11px] font-bold text-slate-700 dark:text-slate-200 truncate">
+                                  {entry.usuario || 'Sistema'}
+                                </span>
+                              </div>
+                              <span className="text-[10px] font-mono text-slate-400 shrink-0">
+                                {formatLogDateDisplay(entry.data)}
                               </span>
                             </div>
-                            <span className="text-[10px] font-mono text-slate-400 shrink-0">
-                              {formatLogDateDisplay(entry.data)}
-                            </span>
+                            <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[10px] text-slate-500 dark:text-slate-400 bg-white/80 dark:bg-slate-900/60 border border-slate-100 dark:border-slate-800 rounded px-2 py-1">
+                              <span>
+                                <strong className="text-slate-600 dark:text-slate-300">Requisito:</strong> {entryReq}
+                              </span>
+                              <span>
+                                <strong className="text-slate-600 dark:text-slate-300">Ciclo:</strong> {entryCiclo}
+                              </span>
+                            </div>
+                            <p className="text-[11px] leading-relaxed text-slate-600 dark:text-slate-300 whitespace-pre-line">
+                              {entry.detalhes}
+                            </p>
                           </div>
-                          <p className="text-[11px] leading-relaxed text-slate-600 dark:text-slate-300 whitespace-pre-line">
-                            {entry.detalhes}
-                          </p>
-                        </div>
-                      );
-                    })}
+                        );
+                      });
+                    })()}
                   </div>
                 )}
               </div>
@@ -1369,6 +1567,87 @@ export const FiveSActionPlans: React.FC<FiveSActionPlansProps> = ({
         title="Evidência de Correção em Tempo Real"
         defaultLegend="Evidência de correção do plano de ação"
       />
+
+      {/* --- PHOTO LIGHTBOX VIEWER MODAL --- */}
+      {photoPreviewState && photoPreviewState.items[photoPreviewState.index] && (() => {
+        const currentPhoto = photoPreviewState.items[photoPreviewState.index];
+        const total = photoPreviewState.items.length;
+        const planCtx = resolvePlanRequisitoCiclo(editingPlan);
+
+        return (
+          <div
+            className="fixed inset-0 z-[70] flex items-center justify-center p-4 bg-slate-950/85 backdrop-blur-xs"
+            onClick={() => setPhotoPreviewState(null)}
+          >
+            <div
+              className="relative max-w-3xl w-full bg-slate-900 border border-slate-700 rounded-xl overflow-hidden shadow-2xl"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="flex items-center justify-between px-4 py-3 bg-slate-950 border-b border-slate-800 text-white">
+                <div className="min-w-0">
+                  <span className="text-[10px] font-bold uppercase tracking-wider text-sky-400 block">
+                    {currentPhoto.origem} {total > 1 ? `(${photoPreviewState.index + 1} de ${total})` : ''}
+                  </span>
+                  <p className="text-xs font-semibold text-slate-200 truncate">
+                    {planCtx.requisito} · {planCtx.ciclo}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setPhotoPreviewState(null)}
+                  className="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800 transition-colors cursor-pointer"
+                  title="Fechar visualização"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              <div className="relative bg-black flex items-center justify-center min-h-[280px] max-h-[72vh] p-3">
+                <img
+                  src={currentPhoto.url}
+                  alt={currentPhoto.legenda || 'Visualização da foto'}
+                  className="max-h-[68vh] max-w-full object-contain rounded"
+                />
+
+                {total > 1 && (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setPhotoPreviewState(prev =>
+                          prev ? { ...prev, index: (prev.index - 1 + total) % total } : null
+                        )
+                      }
+                      className="absolute left-3 top-1/2 -translate-y-1/2 p-2 rounded-full bg-slate-900/80 hover:bg-slate-800 text-white border border-slate-700 shadow-lg cursor-pointer transition-colors"
+                      title="Foto anterior"
+                    >
+                      <ChevronLeft className="w-5 h-5" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setPhotoPreviewState(prev =>
+                          prev ? { ...prev, index: (prev.index + 1) % total } : null
+                        )
+                      }
+                      className="absolute right-3 top-1/2 -translate-y-1/2 p-2 rounded-full bg-slate-900/80 hover:bg-slate-800 text-white border border-slate-700 shadow-lg cursor-pointer transition-colors"
+                      title="Próxima foto"
+                    >
+                      <ChevronRight className="w-5 h-5" />
+                    </button>
+                  </>
+                )}
+              </div>
+
+              {currentPhoto.legenda && (
+                <div className="px-4 py-2.5 bg-slate-950 border-t border-slate-800 text-xs text-slate-300">
+                  {currentPhoto.legenda}
+                </div>
+              )}
+            </div>
+          </div>
+        );
+      })()}
     </div>
   );
 };
