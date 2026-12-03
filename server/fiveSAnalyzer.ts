@@ -173,8 +173,7 @@ async function generateStructuredAnalysis(
 ): Promise<Record<string, unknown>> {
   const attempts: Array<{ model: string; useThinkingLow: boolean; delayMs: number }> = [
     { model: 'gemini-4-hydrogen', useThinkingLow: true, delayMs: 0 },
-    { model: 'gemini-3.1-flash-lite', useThinkingLow: false, delayMs: 500 },
-    { model: 'gemini-4-hydrogen', useThinkingLow: true, delayMs: 1200 },
+    { model: 'gemini-3.1-flash-lite', useThinkingLow: false, delayMs: 400 },
   ];
 
   let lastErr: unknown;
@@ -240,7 +239,10 @@ function mapGeminiError(err: unknown): AnalyzerHttpError {
     return new AnalyzerHttpError(429, 'O serviço de análise visual está temporariamente congestionado. Aguarde alguns segundos e tente novamente.');
   }
   if (status === 429 || msg.includes('RESOURCE_EXHAUSTED') || msg.includes('quota')) {
-    return new AnalyzerHttpError(429, 'Limite temporário de requisições da IA atingido. Tente novamente em alguns instantes.');
+    return new AnalyzerHttpError(
+      429,
+      'Cota temporária da chave gratuita da IA atingida. Aguarde alguns instantes, vincule uma chave com faturamento ativo nas configurações de segredos do ambiente ou teste pelo deploy no Netlify com sua chave própria.'
+    );
   }
   if (status === 404 || msg.includes('NOT_FOUND')) {
     return new AnalyzerHttpError(500, 'Modelo de análise visual indisponível no momento.');
