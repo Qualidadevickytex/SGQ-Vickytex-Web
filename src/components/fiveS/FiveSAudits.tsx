@@ -39,7 +39,9 @@ import { calculateAuditScore, getClassificationForIndex, checkReincidencia } fro
 import { useAuth } from '../../contexts/AuthContext';
 import { googleDriveService, base64ToBlob } from '../../services/google/drive.service';
 import { compressImage } from '../../utils/imageCompressor';
-import { FiveSCameraModal } from './FiveSCameraModal';
+import { FiveSCameraModal, type FiveSCameraAiSuggestion } from './FiveSCameraModal';
+import { FiveSSmartCaptureModal } from './FiveSSmartCaptureModal';
+import type { FiveSEvaluationSuggestion } from '../../services/fiveSAI.service';
 
 interface FiveSAuditsProps {
   auditorias: Auditoria5S[];
@@ -126,6 +128,7 @@ export const FiveSAudits: React.FC<FiveSAuditsProps> = ({
   const [photosEdited, setPhotosEdited] = useState(false);
   const [loadedWithFallback, setLoadedWithFallback] = useState(false);
   const [movingPhoto, setMovingPhoto] = useState<{ fromReqId: string; index: number } | null>(null);
+  const [isSmartCaptureOpen, setIsSmartCaptureOpen] = useState(false);
 
   // Lightbox
   const [lightboxImage, setLightboxImage] = useState<string | null>(null);
@@ -301,7 +304,11 @@ export const FiveSAudits: React.FC<FiveSAuditsProps> = ({
   };
 
   // Live Camera Snapshot / Modal Capture Handler
-  const handleCapturePhotoFromModal = (base64Image: string, legend: string) => {
+  const handleCapturePhotoFromModal = (
+    base64Image: string,
+    legend: string,
+    aiSuggestion?: FiveSCameraAiSuggestion
+  ) => {
     if (!cameraModal.reqId) return;
     const reqId = cameraModal.reqId;
     setPhotosEdited(true);
@@ -312,6 +319,71 @@ export const FiveSAudits: React.FC<FiveSAuditsProps> = ({
         [reqId]: [...currentList, { file: base64Image, legend }]
       };
     });
+
+    if (aiSuggestion) {
+      setEvaluations(prev => ({ ...prev, [reqId]: aiSuggestion.avaliacao }));
+      if (aiSuggestion.observacao?.trim()) {
+        setObsMap(prev => {
+          const existing = (prev[reqId] || '').trim();
+          const nextObs = aiSuggestion.observacao.trim();
+          if (!existing) return { ...prev, [reqId]: nextObs };
+          if (existing.includes(nextObs)) return prev;
+          return { ...prev, [reqId]: `${existing} | ${nextObs}` };
+        });
+      }
+      showNotification(`Evidência inserida e parecer da IA (${aiSuggestion.avaliacao}) aplicado!`);
+    }
+  };
+
+  // Smart Multi-Item Capture Handler
+  const handleApplySmartCapture = (payload: {
+    photoBase64: string;
+    legend: string;
+    attachPhotoToSelected: boolean;
+    findings: {
+      requisitoId: string;
+      avaliacao: FiveSEvaluationSuggestion;
+      observacao: string;
+    }[];
+  }) => {
+    if (payload.findings.length === 0) return;
+
+    setEvaluations(prev => {
+      const next = { ...prev };
+      payload.findings.forEach(f => {
+        next[f.requisitoId] = f.avaliacao;
+      });
+      return next;
+    });
+
+    setObsMap(prev => {
+      const next = { ...prev };
+      payload.findings.forEach(f => {
+        const obs = f.observacao.trim();
+        if (!obs) return;
+        const existing = (next[f.requisitoId] || '').trim();
+        if (!existing) {
+          next[f.requisitoId] = obs;
+        } else if (!existing.includes(obs)) {
+          next[f.requisitoId] = `${existing} | ${obs}`;
+        }
+      });
+      return next;
+    });
+
+    if (payload.attachPhotoToSelected) {
+      setPhotosEdited(true);
+      setTempPhotos(prev => {
+        const next = { ...prev };
+        payload.findings.forEach(f => {
+          const list = next[f.requisitoId] || [];
+          next[f.requisitoId] = [...list, { file: payload.photoBase64, legend: payload.legend }];
+        });
+        return next;
+      });
+    }
+
+    showNotification(`IA aplicou ${payload.findings.length} apontamento(s) no checklist 5S!`);
   };
 
   // Upload Photo handler (using client-side compression fallback)
@@ -1052,7 +1124,18 @@ export const FiveSAudits: React.FC<FiveSAuditsProps> = ({
 
           {/* Core evaluations checklist */}
           <div className="space-y-4">
-            <h3 className="text-xs font-black text-slate-800 dark:text-slate-200 uppercase tracking-wider">Itens de Avaliação 5S:</h3>
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+              <h3 className="text-xs font-black text-slate-800 dark:text-slate-200 uppercase tracking-wider">Itens de Avaliação 5S:</h3>
+              <button
+                type="button"
+                onClick={() => setIsSmartCaptureOpen(true)}
+                disabled={!selectedSectorId}
+                className="inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-lg text-[11px] font-black bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 text-white shadow-xs transition-all cursor-pointer shrink-0"
+              >
+                <Sparkles className="w-3.5 h-3.5 text-amber-300" />
+                <span>Captura Rápida com IA</span>
+              </button>
+            </div>
             
             <div className="divide-y divide-slate-100 dark:divide-slate-800 border border-slate-100 dark:border-slate-800 rounded-xl overflow-hidden text-xs">
               {requisitos.filter(r => r.ativo && (r.setoresAplicaveis.includes("TODOS") || r.setoresAplicaveis.includes(selectedSectorId))).map((req) => {
@@ -1482,6 +1565,32 @@ export const FiveSAudits: React.FC<FiveSAuditsProps> = ({
         onCapture={handleCapturePhotoFromModal}
         title={`Câmera em Tempo Real — ${cameraModal.reqName}`}
         defaultLegend="Evidência fotográfica"
+        aiContext={(() => {
+          const matchedReq = requisitos.find(r => r.id === cameraModal.reqId);
+          if (!matchedReq) return undefined;
+          const sectorName = setores.find(s => s.id === selectedSectorId)?.nome || 'Setor 5S';
+          return {
+            sectorName,
+            requirement: {
+              id: matchedReq.id,
+              codigo: matchedReq.codigo,
+              nome: matchedReq.nome,
+              descricao: matchedReq.descricao,
+              sensoId: matchedReq.sensoId
+            }
+          };
+        })()}
+      />
+
+      {/* --- FIVE S SMART CHECKLIST CAPTURE MODAL --- */}
+      <FiveSSmartCaptureModal
+        isOpen={isSmartCaptureOpen}
+        onClose={() => setIsSmartCaptureOpen(false)}
+        sectorName={setores.find(s => s.id === selectedSectorId)?.nome || 'Setor 5S'}
+        requirements={requisitos.filter(
+          r => r.ativo && (r.setoresAplicaveis.includes("TODOS") || r.setoresAplicaveis.includes(selectedSectorId))
+        )}
+        onApplyFindings={handleApplySmartCapture}
       />
 
       {/* --- CUSTOM FEEDBACK TOAST --- */}

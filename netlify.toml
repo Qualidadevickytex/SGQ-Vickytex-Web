@@ -8,6 +8,17 @@
   # Comando de build padrão para converter a aplicação TypeScript/React em estáticos
   command = "npm run build"
 
+[functions]
+  directory = "netlify/functions"
+  node_bundler = "esbuild"
+
+# Redireciona a rota de análise 5S por IA para a Netlify Function correspondente
+[[redirects]]
+  from = "/api/5s/analyze-evidence"
+  to = "/.netlify/functions/analyze-5s"
+  status = 200
+  force = true
+
 # Regra de Redirecionamento SPA (Single Page Application)
 # Redireciona todas as rotas internas do React Router de volta para o index.html com status 200.
 # Isso impede erros 404 ao atualizar a página (F5) ou acessar links diretos.
