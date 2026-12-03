@@ -112,7 +112,7 @@ export async function analyzeFiveSEvidenceClient(
 
       if (!res.isJsonResponse || !isValidAnalyzeResponse(res.data)) {
         const invalidMsg =
-          'A rota de análise de IA retornou uma resposta inválida (não JSON). Recarregue a página ou aguarde alguns segundos e tente novamente.';
+          'O servidor de análise está inicializando ou indisponível no momento. Aguarde alguns segundos e tente novamente.';
         if (hasFallback) {
           lastError = new Error(invalidMsg);
           continue;

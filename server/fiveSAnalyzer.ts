@@ -173,7 +173,8 @@ async function generateStructuredAnalysis(
 ): Promise<Record<string, unknown>> {
   const attempts: Array<{ model: string; useThinkingLow: boolean; delayMs: number }> = [
     { model: 'gemini-4-hydrogen', useThinkingLow: true, delayMs: 0 },
-    { model: 'gemini-3.1-flash-lite', useThinkingLow: false, delayMs: 350 },
+    { model: 'gemini-3.1-flash-lite', useThinkingLow: false, delayMs: 500 },
+    { model: 'gemini-4-hydrogen', useThinkingLow: true, delayMs: 1200 },
   ];
 
   let lastErr: unknown;
@@ -201,16 +202,18 @@ async function generateStructuredAnalysis(
 
       const rawText = (response.text ?? '').trim();
       if (!rawText) {
-        throw new AnalyzerHttpError(502, 'A IA retornou uma resposta vazia. Tente novamente.');
+        throw new AnalyzerHttpError(500, 'A IA retornou uma resposta vazia. Tente novamente.');
       }
 
       const parsed = JSON.parse(rawText);
       if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-        throw new AnalyzerHttpError(502, 'A IA retornou um formato inesperado. Tente novamente.');
+        throw new AnalyzerHttpError(500, 'A IA retornou um formato inesperado. Tente novamente.');
       }
 
       return parsed as Record<string, unknown>;
     } catch (err) {
+      const errMsg = err instanceof Error ? err.message : String(err);
+      console.warn(`[5S AI Analyzer] Attempt with model "${attempt.model}" failed:`, errMsg.slice(0, 300));
       lastErr = err;
       if (!isTransientModelError(err)) {
         throw err;
@@ -234,16 +237,16 @@ function mapGeminiError(err: unknown): AnalyzerHttpError {
     return new AnalyzerHttpError(500, 'Chave GEMINI_API_KEY inválida ou sem permissão no servidor.');
   }
   if (status === 503 || msg.includes('UNAVAILABLE') || msg.includes('high demand')) {
-    return new AnalyzerHttpError(503, 'O serviço de análise visual está temporariamente congestionado. Aguarde alguns segundos e tente novamente.');
+    return new AnalyzerHttpError(429, 'O serviço de análise visual está temporariamente congestionado. Aguarde alguns segundos e tente novamente.');
   }
   if (status === 429 || msg.includes('RESOURCE_EXHAUSTED') || msg.includes('quota')) {
     return new AnalyzerHttpError(429, 'Limite temporário de requisições da IA atingido. Tente novamente em alguns instantes.');
   }
   if (status === 404 || msg.includes('NOT_FOUND')) {
-    return new AnalyzerHttpError(502, 'Modelo de análise visual indisponível no momento.');
+    return new AnalyzerHttpError(500, 'Modelo de análise visual indisponível no momento.');
   }
 
-  return new AnalyzerHttpError(502, `Falha na análise inteligente da imagem: ${msg.slice(0, 180)}`);
+  return new AnalyzerHttpError(500, `Falha na análise inteligente da imagem: ${msg.slice(0, 180)}`);
 }
 
 export async function analyzeFiveSEvidence(rawBody: unknown): Promise<AnalyzeFiveSResponse> {

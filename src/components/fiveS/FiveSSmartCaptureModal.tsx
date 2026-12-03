@@ -421,12 +421,23 @@ export const FiveSSmartCaptureModal: React.FC<FiveSSmartCaptureModalProps> = ({
           )}
 
           {aiError && (
-            <div className="p-3 rounded-xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800 text-rose-700 dark:text-rose-300 text-xs flex items-start gap-2">
-              <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
-              <div className="space-y-1">
-                <p className="font-bold">Não foi possível concluir a análise</p>
-                <p>{aiError}</p>
+            <div className="p-3 rounded-xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800 text-rose-700 dark:text-rose-300 text-xs flex items-start justify-between gap-3">
+              <div className="flex items-start gap-2">
+                <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+                <div className="space-y-1">
+                  <p className="font-bold">Não foi possível concluir a análise</p>
+                  <p>{aiError}</p>
+                </div>
               </div>
+              <button
+                type="button"
+                onClick={handleRunChecklistAnalysis}
+                disabled={isAnalyzing}
+                className="shrink-0 px-2.5 py-1.5 rounded-lg bg-rose-100 hover:bg-rose-200 dark:bg-rose-900/60 dark:hover:bg-rose-900 text-rose-800 dark:text-rose-200 font-bold text-[11px] flex items-center gap-1 cursor-pointer disabled:opacity-50"
+              >
+                <RefreshCw className={`w-3 h-3 ${isAnalyzing ? 'animate-spin' : ''}`} />
+                <span>Tentar Novamente</span>
+              </button>
             </div>
           )}
 
