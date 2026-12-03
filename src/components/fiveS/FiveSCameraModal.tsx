@@ -215,12 +215,14 @@ export const FiveSCameraModal: React.FC<FiveSCameraModalProps> = ({
         requirements: [aiContext.requirement]
       });
 
-      if (res.mode === 'single') {
+      if (res?.mode === 'single') {
         setAiResult(res);
         setApplyAiSuggestion(true);
         if (!legend.trim() || legend.trim() === defaultLegend.trim()) {
           setLegend(res.legenda);
         }
+      } else {
+        throw new Error('O servidor retornou uma resposta inesperada para a análise da foto.');
       }
     } catch (err: any) {
       setAiError(err?.message || "Não foi possível analisar a imagem no servidor.");

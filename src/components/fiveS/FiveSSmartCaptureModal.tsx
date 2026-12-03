@@ -224,17 +224,19 @@ export const FiveSSmartCaptureModal: React.FC<FiveSSmartCaptureModalProps> = ({
         }))
       });
 
-      if (res.mode === 'checklist') {
+      if (res?.mode === 'checklist') {
         const result = res as ChecklistEvidenceAnalysisResult;
         setAnalysisSummary(result.resumoGeral);
         setLegend(result.legendaFoto || 'Evidência 5S analisada por IA');
         setFindings(
-          result.apontamentos.map(item => ({
+          (Array.isArray(result.apontamentos) ? result.apontamentos : []).map(item => ({
             ...item,
             selected: true
           }))
         );
         setHasAnalyzed(true);
+      } else {
+        throw new Error('O servidor retornou uma resposta inesperada para a análise do checklist.');
       }
     } catch (err: any) {
       setAiError(err?.message || "Erro ao analisar a imagem com IA.");

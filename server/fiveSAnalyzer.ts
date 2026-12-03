@@ -144,6 +144,83 @@ function normalizeConfidence(val: unknown): 'Alta' | 'Média' | 'Baixa' {
   return 'Média';
 }
 
+function isTransientModelError(err: unknown): boolean {
+  const errObj = err as { status?: number; code?: number; message?: string } | undefined;
+  const status = errObj?.status || errObj?.code;
+  const msg = String(errObj?.message || err || '');
+  return (
+    status === 503 ||
+    status === 500 ||
+    status === 429 ||
+    msg.includes('UNAVAILABLE') ||
+    msg.includes('RESOURCE_EXHAUSTED') ||
+    msg.includes('high demand') ||
+    msg.includes('INTERNAL')
+  );
+}
+
+function sleep(ms: number): Promise<void> {
+  return new Promise(resolve => setTimeout(resolve, ms));
+}
+
+async function generateStructuredAnalysis(
+  ai: GoogleGenAI,
+  params: {
+    parts: Array<{ inlineData: { mimeType: string; data: string } } | { text: string }>;
+    systemInstruction: string;
+    responseSchema: Record<string, unknown>;
+  }
+): Promise<Record<string, unknown>> {
+  const attempts: Array<{ model: string; useThinkingLow: boolean; delayMs: number }> = [
+    { model: 'gemini-4-hydrogen', useThinkingLow: true, delayMs: 0 },
+    { model: 'gemini-3.1-flash-lite', useThinkingLow: false, delayMs: 350 },
+  ];
+
+  let lastErr: unknown;
+
+  for (const attempt of attempts) {
+    if (attempt.delayMs > 0) {
+      await sleep(attempt.delayMs);
+    }
+
+    try {
+      const config: Record<string, unknown> = {
+        systemInstruction: params.systemInstruction,
+        responseMimeType: 'application/json',
+        responseSchema: params.responseSchema,
+      };
+      if (attempt.useThinkingLow) {
+        config.thinkingConfig = { thinkingLevel: ThinkingLevel.LOW };
+      }
+
+      const response = await ai.models.generateContent({
+        model: attempt.model,
+        contents: { parts: params.parts },
+        config,
+      });
+
+      const rawText = (response.text ?? '').trim();
+      if (!rawText) {
+        throw new AnalyzerHttpError(502, 'A IA retornou uma resposta vazia. Tente novamente.');
+      }
+
+      const parsed = JSON.parse(rawText);
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+        throw new AnalyzerHttpError(502, 'A IA retornou um formato inesperado. Tente novamente.');
+      }
+
+      return parsed as Record<string, unknown>;
+    } catch (err) {
+      lastErr = err;
+      if (!isTransientModelError(err)) {
+        throw err;
+      }
+    }
+  }
+
+  throw lastErr;
+}
+
 function mapGeminiError(err: unknown): AnalyzerHttpError {
   if (err instanceof AnalyzerHttpError) {
     return err;
@@ -153,8 +230,11 @@ function mapGeminiError(err: unknown): AnalyzerHttpError {
   const msg = String(errObj?.message || err || 'Erro ao processar imagem com a IA.');
   const status = errObj?.status || errObj?.code;
 
-  if (status === 403 || msg.includes('PERMISSION_DENIED') || msg.includes('API_KEY_INVALID') || status === 400 && msg.includes('API key')) {
+  if (status === 403 || msg.includes('PERMISSION_DENIED') || msg.includes('API_KEY_INVALID') || (status === 400 && msg.includes('API key'))) {
     return new AnalyzerHttpError(500, 'Chave GEMINI_API_KEY inválida ou sem permissão no servidor.');
+  }
+  if (status === 503 || msg.includes('UNAVAILABLE') || msg.includes('high demand')) {
+    return new AnalyzerHttpError(503, 'O serviço de análise visual está temporariamente congestionado. Aguarde alguns segundos e tente novamente.');
   }
   if (status === 429 || msg.includes('RESOURCE_EXHAUSTED') || msg.includes('quota')) {
     return new AnalyzerHttpError(429, 'Limite temporário de requisições da IA atingido. Tente novamente em alguns instantes.');
@@ -221,48 +301,42 @@ export async function analyzeFiveSEvidence(rawBody: unknown): Promise<AnalyzeFiv
     ].join('\n');
 
     try {
-      const response = await ai.models.generateContent({
-        model: 'gemini-4-hydrogen',
-        contents: { parts: [imagePart, { text: prompt }] },
-        config: {
-          systemInstruction:
-            'Você é um auditor líder especialista no Programa 5S (Seiri, Seiton, Seiso, Seiketsu e Shitsuke) em ambiente fabril e administrativo têxtil. Seja objetivo, preciso, fiel ao que aparece na imagem e responda sempre em português do Brasil.',
-          thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
-          responseMimeType: 'application/json',
-          responseSchema: {
-            type: Type.OBJECT,
-            properties: {
-              avaliacao: {
-                type: Type.STRING,
-                description: 'Valor exato: "Atende Totalmente", "Atende Parcialmente" ou "Não Atende".',
-              },
-              legenda: {
-                type: Type.STRING,
-                description: 'Legenda curta para a foto de evidência (máximo 90 caracteres).',
-              },
-              observacao: {
-                type: Type.STRING,
-                description: 'Descrição objetiva do que foi constatado na foto em relação ao critério avaliado.',
-              },
-              acaoSugerida: {
-                type: Type.STRING,
-                description: 'Ação corretiva sugerida caso exista desvio, ou string vazia se conforme.',
-              },
-              confianca: {
-                type: Type.STRING,
-                description: 'Grau de confiança da análise visual: "Alta", "Média" ou "Baixa".',
-              },
-              resumoVisual: {
-                type: Type.STRING,
-                description: 'Resumo curto em 1 frase dos elementos identificados na imagem.',
-              },
+      const parsed = await generateStructuredAnalysis(ai, {
+        parts: [imagePart, { text: prompt }],
+        systemInstruction:
+          'Você é um auditor líder especialista no Programa 5S (Seiri, Seiton, Seiso, Seiketsu e Shitsuke) em ambiente fabril e administrativo têxtil. Seja objetivo, preciso, fiel ao que aparece na imagem e responda sempre em português do Brasil.',
+        responseSchema: {
+          type: Type.OBJECT,
+          properties: {
+            avaliacao: {
+              type: Type.STRING,
+              description: 'Valor exato: "Atende Totalmente", "Atende Parcialmente" ou "Não Atende".',
             },
-            required: ['avaliacao', 'legenda', 'observacao', 'acaoSugerida', 'confianca', 'resumoVisual'],
+            legenda: {
+              type: Type.STRING,
+              description: 'Legenda curta para a foto de evidência (máximo 90 caracteres).',
+            },
+            observacao: {
+              type: Type.STRING,
+              description: 'Descrição objetiva do que foi constatado na foto em relação ao critério avaliado.',
+            },
+            acaoSugerida: {
+              type: Type.STRING,
+              description: 'Ação corretiva sugerida caso exista desvio, ou string vazia se conforme.',
+            },
+            confianca: {
+              type: Type.STRING,
+              description: 'Grau de confiança da análise visual: "Alta", "Média" ou "Baixa".',
+            },
+            resumoVisual: {
+              type: Type.STRING,
+              description: 'Resumo curto em 1 frase dos elementos identificados na imagem.',
+            },
           },
+          required: ['avaliacao', 'legenda', 'observacao', 'acaoSugerida', 'confianca', 'resumoVisual'],
         },
       });
 
-      const parsed = JSON.parse((response.text ?? '{}').trim()) as Record<string, unknown>;
       const avaliacao = normalizeEvaluation(parsed.avaliacao);
       return {
         mode: 'single',
@@ -295,61 +369,55 @@ export async function analyzeFiveSEvidence(rawBody: unknown): Promise<AnalyzeFiv
   ].join('\n');
 
   try {
-    const response = await ai.models.generateContent({
-      model: 'gemini-4-hydrogen',
-      contents: { parts: [imagePart, { text: prompt }] },
-      config: {
-        systemInstruction:
-          'Você é um auditor líder especialista no Programa 5S em ambiente industrial e administrativo. Nunca invente códigos de requisitos fora da lista fornecida e nunca invente objetos que não estejam visíveis na foto. Responda sempre em português do Brasil.',
-        thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
-        responseMimeType: 'application/json',
-        responseSchema: {
-          type: Type.OBJECT,
-          properties: {
-            resumoGeral: {
-              type: Type.STRING,
-              description: 'Resumo objetivo em 1 a 2 frases do estado geral observado na foto.',
-            },
-            legendaFoto: {
-              type: Type.STRING,
-              description: 'Legenda curta e descritiva para a foto capturada (máximo 90 caracteres).',
-            },
-            apontamentos: {
-              type: Type.ARRAY,
-              items: {
-                type: Type.OBJECT,
-                properties: {
-                  requisitoCodigo: {
-                    type: Type.STRING,
-                    description: 'Código exato do requisito da lista informada (ex: S1.1).',
-                  },
-                  avaliacao: {
-                    type: Type.STRING,
-                    description: 'Valor exato: "Atende Totalmente", "Atende Parcialmente" ou "Não Atende".',
-                  },
-                  observacao: {
-                    type: Type.STRING,
-                    description: 'Descrição objetiva do desvio ou conformidade constatada na foto.',
-                  },
-                  acaoSugerida: {
-                    type: Type.STRING,
-                    description: 'Sugestão prática de correção se houver desvio, ou vazio se Atende Totalmente.',
-                  },
-                  confianca: {
-                    type: Type.STRING,
-                    description: 'Grau de confiança: "Alta", "Média" ou "Baixa".',
-                  },
+    const parsed = await generateStructuredAnalysis(ai, {
+      parts: [imagePart, { text: prompt }],
+      systemInstruction:
+        'Você é um auditor líder especialista no Programa 5S em ambiente industrial e administrativo. Nunca invente códigos de requisitos fora da lista fornecida e nunca invente objetos que não estejam visíveis na foto. Responda sempre em português do Brasil.',
+      responseSchema: {
+        type: Type.OBJECT,
+        properties: {
+          resumoGeral: {
+            type: Type.STRING,
+            description: 'Resumo objetivo em 1 a 2 frases do estado geral observado na foto.',
+          },
+          legendaFoto: {
+            type: Type.STRING,
+            description: 'Legenda curta e descritiva para a foto capturada (máximo 90 caracteres).',
+          },
+          apontamentos: {
+            type: Type.ARRAY,
+            items: {
+              type: Type.OBJECT,
+              properties: {
+                requisitoCodigo: {
+                  type: Type.STRING,
+                  description: 'Código exato do requisito da lista informada (ex: S1.1).',
                 },
-                required: ['requisitoCodigo', 'avaliacao', 'observacao', 'acaoSugerida', 'confianca'],
+                avaliacao: {
+                  type: Type.STRING,
+                  description: 'Valor exato: "Atende Totalmente", "Atende Parcialmente" ou "Não Atende".',
+                },
+                observacao: {
+                  type: Type.STRING,
+                  description: 'Descrição objetiva do desvio ou conformidade constatada na foto.',
+                },
+                acaoSugerida: {
+                  type: Type.STRING,
+                  description: 'Sugestão prática de correção se houver desvio, ou vazio se Atende Totalmente.',
+                },
+                confianca: {
+                  type: Type.STRING,
+                  description: 'Grau de confiança: "Alta", "Média" ou "Baixa".',
+                },
               },
+              required: ['requisitoCodigo', 'avaliacao', 'observacao', 'acaoSugerida', 'confianca'],
             },
           },
-          required: ['resumoGeral', 'legendaFoto', 'apontamentos'],
         },
+        required: ['resumoGeral', 'legendaFoto', 'apontamentos'],
       },
     });
 
-    const parsed = JSON.parse((response.text ?? '{}').trim()) as Record<string, unknown>;
     const reqByCode = new Map<string, FiveSRequirementInput>();
     requirements.forEach(r => reqByCode.set(r.codigo.trim().toUpperCase(), r));
 
