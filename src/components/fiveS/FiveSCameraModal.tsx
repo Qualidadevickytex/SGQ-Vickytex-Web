@@ -29,13 +29,20 @@ export interface FiveSCameraAiSuggestion {
   acaoSugerida?: string;
 }
 
+export interface FiveSCameraExistingPhoto {
+  url: string;
+  legend: string;
+  index: number;
+}
+
 interface FiveSCameraModalProps {
   isOpen: boolean;
   onClose: () => void;
   onCapture: (
     base64Image: string,
     legend: string,
-    aiSuggestion?: FiveSCameraAiSuggestion
+    aiSuggestion?: FiveSCameraAiSuggestion,
+    existingPhotoIndex?: number
   ) => void;
   title?: string;
   defaultLegend?: string;
@@ -43,6 +50,9 @@ interface FiveSCameraModalProps {
     sectorName: string;
     requirement: FiveSRequirementInput;
   };
+  existingPhotos?: FiveSCameraExistingPhoto[];
+  initialPhotoIndex?: number | null;
+  resolveImageUrl?: (url: string) => Promise<string>;
 }
 
 export const FiveSCameraModal: React.FC<FiveSCameraModalProps> = ({
@@ -51,7 +61,10 @@ export const FiveSCameraModal: React.FC<FiveSCameraModalProps> = ({
   onCapture,
   title = "Capturar Evidência Fotográfica",
   defaultLegend = "Evidência fotográfica",
-  aiContext
+  aiContext,
+  existingPhotos,
+  initialPhotoIndex = null,
+  resolveImageUrl
 }) => {
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
@@ -61,6 +74,8 @@ export const FiveSCameraModal: React.FC<FiveSCameraModalProps> = ({
   const [legend, setLegend] = useState<string>(defaultLegend);
   const [cameraError, setCameraError] = useState<string | null>(null);
   const [isInitializing, setIsInitializing] = useState<boolean>(true);
+  const [isLoadingExistingPhoto, setIsLoadingExistingPhoto] = useState<boolean>(false);
+  const [activeExistingIndex, setActiveExistingIndex] = useState<number | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   // AI Analysis State
@@ -76,16 +91,53 @@ export const FiveSCameraModal: React.FC<FiveSCameraModalProps> = ({
     setApplyAiSuggestion(true);
   };
 
-  // Iniciar ou reiniciar o stream da câmera ao abrir o modal ou alternar facingMode
+  const loadExistingPhotoByIndex = async (photoIdx: number) => {
+    const target = existingPhotos?.find(p => p.index === photoIdx) ?? existingPhotos?.[photoIdx];
+    if (!target) {
+      startCamera();
+      return;
+    }
+
+    stopCamera();
+    resetAiState();
+    setCameraError(null);
+    setIsInitializing(false);
+    setActiveExistingIndex(target.index);
+    setLegend(target.legend || defaultLegend);
+    setIsLoadingExistingPhoto(true);
+
+    try {
+      const resolved = resolveImageUrl ? await resolveImageUrl(target.url) : target.url;
+      setCapturedPhoto(resolved);
+    } catch (err: any) {
+      setCapturedPhoto(null);
+      setActiveExistingIndex(null);
+      setAiError(err?.message || 'Não foi possível carregar a foto anexada para análise.');
+    } finally {
+      setIsLoadingExistingPhoto(false);
+    }
+  };
+
+  // Iniciar câmera ou carregar foto já anexada quando o modal abrir
   useEffect(() => {
     if (!isOpen) {
       stopCamera();
       setCapturedPhoto(null);
       setCameraError(null);
+      setActiveExistingIndex(null);
+      setIsLoadingExistingPhoto(false);
       resetAiState();
       return;
     }
 
+    if (initialPhotoIndex !== null && initialPhotoIndex !== undefined && existingPhotos && existingPhotos.length > 0) {
+      void loadExistingPhotoByIndex(initialPhotoIndex);
+      return () => {
+        stopCamera();
+      };
+    }
+
+    setActiveExistingIndex(null);
     setLegend(defaultLegend);
     setCapturedPhoto(null);
     resetAiState();
@@ -94,7 +146,7 @@ export const FiveSCameraModal: React.FC<FiveSCameraModalProps> = ({
     return () => {
       stopCamera();
     };
-  }, [isOpen, facingMode]);
+  }, [isOpen, facingMode, initialPhotoIndex]);
 
   const stopCamera = () => {
     if (streamRef.current) {
@@ -231,7 +283,7 @@ export const FiveSCameraModal: React.FC<FiveSCameraModalProps> = ({
     }
   };
 
-  // Confirmar e enviar a foto
+  // Confirmar e enviar a foto (ou aplicar análise/legenda em foto já anexada)
   const handleConfirm = () => {
     if (!capturedPhoto) return;
     const suggestion =
@@ -242,12 +294,18 @@ export const FiveSCameraModal: React.FC<FiveSCameraModalProps> = ({
             acaoSugerida: aiResult.acaoSugerida
           }
         : undefined;
-    onCapture(capturedPhoto, legend.trim() || "Evidência fotográfica", suggestion);
+    onCapture(
+      capturedPhoto,
+      legend.trim() || "Evidência fotográfica",
+      suggestion,
+      activeExistingIndex !== null ? activeExistingIndex : undefined
+    );
     onClose();
   };
 
   // Retirar foto / tentar novamente
   const handleRetake = () => {
+    setActiveExistingIndex(null);
     setCapturedPhoto(null);
     resetAiState();
     startCamera();
@@ -275,18 +333,43 @@ export const FiveSCameraModal: React.FC<FiveSCameraModalProps> = ({
 
         {/* Camera Viewfinder / Preview Area */}
         <div className="relative bg-black flex-1 min-h-[260px] sm:min-h-[320px] flex items-center justify-center overflow-hidden">
-          {capturedPhoto ? (
-            /* Foto Capturada (Preview Imediato) */
+          {isLoadingExistingPhoto ? (
+            <div className="flex flex-col items-center justify-center text-white space-y-2 p-6">
+              <Loader2 className="w-8 h-8 text-indigo-400 animate-spin" />
+              <span className="text-xs font-bold text-slate-300">Carregando foto anexada...</span>
+            </div>
+          ) : capturedPhoto ? (
+            /* Foto Capturada ou Anexada (Preview Imediato) */
             <div className="relative w-full h-full flex items-center justify-center bg-slate-950">
               <img 
                 src={capturedPhoto} 
                 alt="Foto Capturada" 
                 className="max-h-[340px] w-full object-contain"
               />
-              <div className="absolute top-3 left-3 bg-emerald-500 text-white text-[10px] font-black uppercase px-2.5 py-1 rounded-full shadow-md flex items-center space-x-1">
+              <div className={`absolute top-3 left-3 text-white text-[10px] font-black uppercase px-2.5 py-1 rounded-full shadow-md flex items-center space-x-1 ${
+                activeExistingIndex !== null ? 'bg-indigo-600' : 'bg-emerald-500'
+              }`}>
                 <Check className="w-3.5 h-3.5" />
-                <span>Foto Pronta</span>
+                <span>{activeExistingIndex !== null ? `Foto Anexada #${activeExistingIndex + 1}` : 'Foto Pronta'}</span>
               </div>
+              {activeExistingIndex !== null && existingPhotos && existingPhotos.length > 1 && (
+                <div className="absolute bottom-3 left-1/2 -translate-x-1/2 flex items-center gap-1.5 bg-slate-900/85 backdrop-blur-xs px-2.5 py-1 rounded-full border border-white/15">
+                  {existingPhotos.map(ep => (
+                    <button
+                      key={ep.index}
+                      type="button"
+                      onClick={() => void loadExistingPhotoByIndex(ep.index)}
+                      className={`px-2 py-0.5 rounded-full text-[10px] font-bold transition-colors cursor-pointer ${
+                        ep.index === activeExistingIndex
+                          ? 'bg-indigo-500 text-white'
+                          : 'text-slate-300 hover:bg-white/10'
+                      }`}
+                    >
+                      Foto {ep.index + 1}
+                    </button>
+                  ))}
+                </div>
+              )}
             </div>
           ) : (
             /* Live Stream da Câmera em Tempo Real */
@@ -486,9 +569,13 @@ export const FiveSCameraModal: React.FC<FiveSCameraModalProps> = ({
                 >
                   <Check className="w-4 h-4" />
                   <span>
-                    {aiResult && applyAiSuggestion
-                      ? 'Confirmar e Aplicar Parecer'
-                      : 'Confirmar e Inserir Evidência'}
+                    {activeExistingIndex !== null
+                      ? aiResult && applyAiSuggestion
+                        ? 'Aplicar Parecer ao Item'
+                        : 'Atualizar Legenda'
+                      : aiResult && applyAiSuggestion
+                        ? 'Confirmar e Aplicar Parecer'
+                        : 'Confirmar e Inserir Evidência'}
                   </span>
                 </button>
               </>

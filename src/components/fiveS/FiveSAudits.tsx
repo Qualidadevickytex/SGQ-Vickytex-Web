@@ -117,10 +117,16 @@ export const FiveSAudits: React.FC<FiveSAuditsProps> = ({
   const [evaluations, setEvaluations] = useState<Record<string, 'Atende Totalmente' | 'Atende Parcialmente' | 'Não Atende' | 'Não Aplicável'>>({});
   const [obsMap, setObsMap] = useState<Record<string, string>>({});
   const [tempPhotos, setTempPhotos] = useState<Record<string, { file: string; legend: string }[]>>({});
-  const [cameraModal, setCameraModal] = useState<{ isOpen: boolean; reqId: string; reqName: string }>({
+  const [cameraModal, setCameraModal] = useState<{
+    isOpen: boolean;
+    reqId: string;
+    reqName: string;
+    initialPhotoIndex?: number | null;
+  }>({
     isOpen: false,
     reqId: '',
-    reqName: ''
+    reqName: '',
+    initialPhotoIndex: null
   });
 
   // Editing Audit ID
@@ -303,22 +309,77 @@ export const FiveSAudits: React.FC<FiveSAuditsProps> = ({
     setActiveTab('nova');
   };
 
-  // Live Camera Snapshot / Modal Capture Handler
+  // Helper: convert attached base64, Drive, or URL photo into compressed JPEG base64 for AI analysis
+  const resolveStoredPhotoToBase64 = async (url: string): Promise<string> => {
+    if (!url) {
+      throw new Error('Foto inválida ou vazia.');
+    }
+    if (url.startsWith('data:image/')) {
+      return await compressImage(url, 1200, 1200, 0.75);
+    }
+    if (url.startsWith('gdrive://')) {
+      const fileId = url.replace('gdrive://', '');
+      const validToken =
+        googleOAuthToken && googleDriveService.isGoogleAccessToken(googleOAuthToken)
+          ? googleOAuthToken
+          : googleDriveService.isGoogleAccessToken(accessToken)
+            ? accessToken
+            : null;
+      if (!validToken) {
+        throw new Error('Conecte sua conta do Google Drive para carregar e analisar esta foto.');
+      }
+      const response = await fetch(`https://www.googleapis.com/drive/v3/files/${fileId}?alt=media`, {
+        headers: { Authorization: `Bearer ${validToken}` }
+      });
+      if (!response.ok) {
+        throw new Error('Não foi possível baixar a foto do Google Drive para análise.');
+      }
+      const blob = await response.blob();
+      return await compressImage(blob, 1200, 1200, 0.75);
+    }
+
+    const resp = await fetch(url);
+    if (!resp.ok) {
+      throw new Error('Não foi possível carregar a foto para análise.');
+    }
+    const blob = await resp.blob();
+    return await compressImage(blob, 1200, 1200, 0.75);
+  };
+
+  // Live Camera Snapshot / Existing Photo Inspection Handler
   const handleCapturePhotoFromModal = (
     base64Image: string,
     legend: string,
-    aiSuggestion?: FiveSCameraAiSuggestion
+    aiSuggestion?: FiveSCameraAiSuggestion,
+    existingPhotoIndex?: number
   ) => {
     if (!cameraModal.reqId) return;
     const reqId = cameraModal.reqId;
     setPhotosEdited(true);
-    setTempPhotos(prev => {
-      const currentList = prev[reqId] || [];
-      return {
-        ...prev,
-        [reqId]: [...currentList, { file: base64Image, legend }]
-      };
-    });
+
+    if (existingPhotoIndex !== undefined) {
+      setTempPhotos(prev => {
+        const currentList = [...(prev[reqId] || [])];
+        if (currentList[existingPhotoIndex]) {
+          currentList[existingPhotoIndex] = {
+            ...currentList[existingPhotoIndex],
+            legend
+          };
+        }
+        return {
+          ...prev,
+          [reqId]: currentList
+        };
+      });
+    } else {
+      setTempPhotos(prev => {
+        const currentList = prev[reqId] || [];
+        return {
+          ...prev,
+          [reqId]: [...currentList, { file: base64Image, legend }]
+        };
+      });
+    }
 
     if (aiSuggestion) {
       setEvaluations(prev => ({ ...prev, [reqId]: aiSuggestion.avaliacao }));
@@ -331,7 +392,13 @@ export const FiveSAudits: React.FC<FiveSAuditsProps> = ({
           return { ...prev, [reqId]: `${existing} | ${nextObs}` };
         });
       }
-      showNotification(`Evidência inserida e parecer da IA (${aiSuggestion.avaliacao}) aplicado!`);
+      showNotification(
+        existingPhotoIndex !== undefined
+          ? `Parecer da IA (${aiSuggestion.avaliacao}) aplicado à foto anexada!`
+          : `Evidência inserida e parecer da IA (${aiSuggestion.avaliacao}) aplicado!`
+      );
+    } else if (existingPhotoIndex !== undefined) {
+      showNotification('Legenda da evidência atualizada!');
     }
   };
 
@@ -1206,13 +1273,31 @@ export const FiveSAudits: React.FC<FiveSAuditsProps> = ({
                             onClick={() => setCameraModal({
                               isOpen: true,
                               reqId: req.id,
-                              reqName: `${req.codigo} - ${req.nome}`
+                              reqName: `${req.codigo} - ${req.nome}`,
+                              initialPhotoIndex: null
                             })}
                             className="cursor-pointer bg-amber-500/10 hover:bg-amber-500/20 text-amber-600 dark:text-amber-400 px-3 py-2 rounded-lg text-[10px] font-black flex items-center justify-center space-x-1.5 border border-amber-500/30 transition-all shrink-0 shadow-xs"
                           >
                             <Camera className="w-3.5 h-3.5" />
                             <span>Câmera ao Vivo / Foto</span>
                           </button>
+
+                          {(tempPhotos[req.id] || []).length > 0 && (
+                            <button
+                              type="button"
+                              onClick={() => setCameraModal({
+                                isOpen: true,
+                                reqId: req.id,
+                                reqName: `${req.codigo} - ${req.nome}`,
+                                initialPhotoIndex: 0
+                              })}
+                              className="cursor-pointer bg-indigo-50 hover:bg-indigo-100 dark:bg-indigo-950/50 dark:hover:bg-indigo-900/60 text-indigo-700 dark:text-indigo-300 px-2.5 py-2 rounded-lg text-[10px] font-black flex items-center justify-center space-x-1 border border-indigo-200 dark:border-indigo-800 transition-all shrink-0 shadow-2xs"
+                              title="Analisar foto já anexada deste item com IA"
+                            >
+                              <Sparkles className="w-3.5 h-3.5 text-indigo-500 dark:text-indigo-300" />
+                              <span>Analisar Foto com IA</span>
+                            </button>
+                          )}
 
                           <div className="flex flex-wrap gap-2 overflow-x-auto py-1">
                             {(tempPhotos[req.id] || []).map((pht, pIdx) => (
@@ -1561,10 +1646,21 @@ export const FiveSAudits: React.FC<FiveSAuditsProps> = ({
       {/* --- FIVE S LIVE CAMERA MODAL --- */}
       <FiveSCameraModal
         isOpen={cameraModal.isOpen}
-        onClose={() => setCameraModal({ isOpen: false, reqId: '', reqName: '' })}
+        onClose={() => setCameraModal({ isOpen: false, reqId: '', reqName: '', initialPhotoIndex: null })}
         onCapture={handleCapturePhotoFromModal}
-        title={`Câmera em Tempo Real — ${cameraModal.reqName}`}
+        title={
+          cameraModal.initialPhotoIndex !== null && cameraModal.initialPhotoIndex !== undefined
+            ? `Analisar Evidência — ${cameraModal.reqName}`
+            : `Câmera em Tempo Real — ${cameraModal.reqName}`
+        }
         defaultLegend="Evidência fotográfica"
+        existingPhotos={(tempPhotos[cameraModal.reqId] || []).map((p, idx) => ({
+          url: p.file,
+          legend: p.legend,
+          index: idx
+        }))}
+        initialPhotoIndex={cameraModal.initialPhotoIndex ?? null}
+        resolveImageUrl={resolveStoredPhotoToBase64}
         aiContext={(() => {
           const matchedReq = requisitos.find(r => r.id === cameraModal.reqId);
           if (!matchedReq) return undefined;
@@ -1590,6 +1686,20 @@ export const FiveSAudits: React.FC<FiveSAuditsProps> = ({
         requirements={requisitos.filter(
           r => r.ativo && (r.setoresAplicaveis.includes("TODOS") || r.setoresAplicaveis.includes(selectedSectorId))
         )}
+        existingAuditPhotos={Object.entries(tempPhotos).flatMap(([reqId, rawList]) => {
+          const req = requisitos.find(r => r.id === reqId);
+          const list = Array.isArray(rawList) ? rawList : [];
+          if (!req || list.length === 0) return [];
+          return list.map((p, idx) => ({
+            id: `${reqId}-${idx}`,
+            reqId,
+            reqCode: req.codigo,
+            reqName: req.nome,
+            legend: p.legend || `Evidência ${req.codigo}`,
+            url: p.file
+          }));
+        })}
+        resolveImageUrl={resolveStoredPhotoToBase64}
         onApplyFindings={handleApplySmartCapture}
       />
 

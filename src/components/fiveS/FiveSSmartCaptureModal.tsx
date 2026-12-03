@@ -14,7 +14,8 @@ import {
   Sparkles,
   AlertCircle,
   Loader2,
-  CheckCircle2
+  CheckCircle2,
+  Images
 } from 'lucide-react';
 import type { Requisito5S } from '../../types/fiveS';
 import { compressImage } from '../../utils/imageCompressor';
@@ -35,11 +36,22 @@ export interface SmartCaptureEditableFinding {
   selected: boolean;
 }
 
+export interface SmartCaptureExistingPhoto {
+  id: string;
+  reqId: string;
+  reqCode: string;
+  reqName: string;
+  legend: string;
+  url: string;
+}
+
 interface FiveSSmartCaptureModalProps {
   isOpen: boolean;
   onClose: () => void;
   sectorName: string;
   requirements: Requisito5S[];
+  existingAuditPhotos?: SmartCaptureExistingPhoto[];
+  resolveImageUrl?: (url: string) => Promise<string>;
   onApplyFindings: (payload: {
     photoBase64: string;
     legend: string;
@@ -57,6 +69,8 @@ export const FiveSSmartCaptureModal: React.FC<FiveSSmartCaptureModalProps> = ({
   onClose,
   sectorName,
   requirements,
+  existingAuditPhotos = [],
+  resolveImageUrl,
   onApplyFindings
 }) => {
   const videoRef = useRef<HTMLVideoElement | null>(null);
@@ -67,6 +81,7 @@ export const FiveSSmartCaptureModal: React.FC<FiveSSmartCaptureModalProps> = ({
   const [capturedPhoto, setCapturedPhoto] = useState<string | null>(null);
   const [cameraError, setCameraError] = useState<string | null>(null);
   const [isInitializing, setIsInitializing] = useState<boolean>(true);
+  const [isLoadingExistingPhoto, setIsLoadingExistingPhoto] = useState<boolean>(false);
 
   const [isAnalyzing, setIsAnalyzing] = useState<boolean>(false);
   const [aiError, setAiError] = useState<string | null>(null);
@@ -91,11 +106,13 @@ export const FiveSSmartCaptureModal: React.FC<FiveSSmartCaptureModalProps> = ({
       stopCamera();
       setCapturedPhoto(null);
       setCameraError(null);
+      setIsLoadingExistingPhoto(false);
       resetAnalysis();
       return;
     }
 
     setCapturedPhoto(null);
+    setIsLoadingExistingPhoto(false);
     resetAnalysis();
     startCamera();
 
@@ -205,6 +222,22 @@ export const FiveSSmartCaptureModal: React.FC<FiveSSmartCaptureModalProps> = ({
     startCamera();
   };
 
+  const handleSelectExistingPhoto = async (photo: SmartCaptureExistingPhoto) => {
+    resetAnalysis();
+    setIsLoadingExistingPhoto(true);
+    try {
+      const resolved = resolveImageUrl ? await resolveImageUrl(photo.url) : photo.url;
+      stopCamera();
+      setCapturedPhoto(resolved);
+      setLegend(photo.legend || 'Evidência 5S analisada por IA');
+      setAttachPhotoToSelected(false);
+    } catch (err: any) {
+      setAiError(err?.message || 'Não foi possível carregar a foto anexada para análise.');
+    } finally {
+      setIsLoadingExistingPhoto(false);
+    }
+  };
+
   const handleRunChecklistAnalysis = async () => {
     if (!capturedPhoto || requirements.length === 0) return;
     setIsAnalyzing(true);
@@ -299,7 +332,12 @@ export const FiveSSmartCaptureModal: React.FC<FiveSSmartCaptureModalProps> = ({
         <div className="flex-1 overflow-y-auto p-4 space-y-4">
           {/* Camera / Image Preview */}
           <div className="relative bg-black rounded-xl overflow-hidden min-h-[240px] flex items-center justify-center border border-slate-200 dark:border-slate-800">
-            {capturedPhoto ? (
+            {isLoadingExistingPhoto ? (
+              <div className="flex flex-col items-center justify-center text-white space-y-2 p-6">
+                <Loader2 className="w-8 h-8 text-indigo-400 animate-spin" />
+                <span className="text-xs font-bold text-slate-300">Carregando foto da auditoria...</span>
+              </div>
+            ) : capturedPhoto ? (
               <div className="relative w-full flex items-center justify-center bg-slate-950">
                 <img
                   src={capturedPhoto}
@@ -377,24 +415,69 @@ export const FiveSSmartCaptureModal: React.FC<FiveSSmartCaptureModalProps> = ({
 
           {/* Camera capture buttons before photo */}
           {!capturedPhoto && (
-            <div className="flex items-center gap-2">
-              <button
-                type="button"
-                onClick={() => fileInputRef.current?.click()}
-                className="px-3.5 py-2.5 border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 rounded-xl text-xs font-bold hover:bg-slate-100 dark:hover:bg-slate-800 flex items-center gap-1.5 cursor-pointer"
-              >
-                <Upload className="w-4 h-4" />
-                <span>Galeria / Arquivo</span>
-              </button>
-              <button
-                type="button"
-                onClick={handleTakeSnapshot}
-                disabled={Boolean(cameraError) || isInitializing}
-                className="flex-1 bg-amber-500 hover:bg-amber-400 disabled:opacity-50 text-slate-950 font-black text-xs px-4 py-2.5 rounded-xl shadow flex items-center justify-center gap-2 cursor-pointer"
-              >
-                <Camera className="w-4 h-4" />
-                <span>Capturar Foto para Análise</span>
-              </button>
+            <div className="space-y-3">
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => fileInputRef.current?.click()}
+                  className="px-3.5 py-2.5 border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 rounded-xl text-xs font-bold hover:bg-slate-100 dark:hover:bg-slate-800 flex items-center gap-1.5 cursor-pointer"
+                >
+                  <Upload className="w-4 h-4" />
+                  <span>Galeria / Arquivo</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={handleTakeSnapshot}
+                  disabled={Boolean(cameraError) || isInitializing}
+                  className="flex-1 bg-amber-500 hover:bg-amber-400 disabled:opacity-50 text-slate-950 font-black text-xs px-4 py-2.5 rounded-xl shadow flex items-center justify-center gap-2 cursor-pointer"
+                >
+                  <Camera className="w-4 h-4" />
+                  <span>Capturar Foto para Análise</span>
+                </button>
+              </div>
+
+              {existingAuditPhotos.length > 0 && (
+                <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 space-y-2">
+                  <div className="flex items-center justify-between">
+                    <span className="text-[10px] font-black uppercase text-slate-500 flex items-center gap-1.5">
+                      <Images className="w-3.5 h-3.5 text-indigo-500" />
+                      <span>Ou analisar foto já anexada na auditoria ({existingAuditPhotos.length})</span>
+                    </span>
+                  </div>
+                  <div className="flex gap-2 overflow-x-auto pb-1">
+                    {existingAuditPhotos.map(photo => (
+                      <button
+                        key={photo.id}
+                        type="button"
+                        disabled={isLoadingExistingPhoto}
+                        onClick={() => void handleSelectExistingPhoto(photo)}
+                        className="group relative w-24 shrink-0 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 overflow-hidden hover:border-indigo-500 transition-all text-left cursor-pointer disabled:opacity-50"
+                        title={`${photo.reqCode} - ${photo.legend}`}
+                      >
+                        <div className="h-14 w-full bg-slate-900 flex items-center justify-center overflow-hidden">
+                          {photo.url.startsWith('data:image/') ? (
+                            <img
+                              src={photo.url}
+                              alt={photo.legend}
+                              className="w-full h-full object-cover group-hover:scale-105 transition-transform"
+                            />
+                          ) : (
+                            <Camera className="w-5 h-5 text-slate-400" />
+                          )}
+                        </div>
+                        <div className="p-1.5">
+                          <span className="block font-mono text-[9px] font-black text-indigo-600 dark:text-indigo-400 truncate">
+                            {photo.reqCode}
+                          </span>
+                          <span className="block text-[9px] text-slate-500 dark:text-slate-400 truncate">
+                            {photo.legend}
+                          </span>
+                        </div>
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
             </div>
           )}
 
