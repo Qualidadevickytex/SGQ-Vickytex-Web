@@ -75,10 +75,13 @@ export interface ItemAuditado {
   avaliacao: 'Atende Totalmente' | 'Atende Parcialmente' | 'Não Atende' | 'Não Aplicável';
   pontos: number;
   observacoes: string;
+  sugestaoCorretiva?: string;
   planoAcaoId?: string;
   reincidenciaCount: number;
   penalidadeAplicada: number;
 }
+
+export type AvaliacaoEvidencia5S = 'Atende Totalmente' | 'Atende Parcialmente' | 'Não Atende';
 
 export interface Fotografia5S {
   id: string;
@@ -90,6 +93,7 @@ export interface Fotografia5S {
   data: string;
   usuario: string;
   observacoes?: string;
+  avaliacao?: AvaliacaoEvidencia5S;
 }
 
 export interface PlanoAcao5S {
@@ -133,7 +137,13 @@ export interface Auditoria5S {
   status: 'Rascunho' | 'Finalizada';
   planoAcaoId?: string; // Link para Plano de Ação se houver algum item com NC
   fotos?: string[]; // Mantido para compatibilidade (lista de URLs/base64)
-  fotosMapa?: { requisitoId: string; index: number; legenda?: string; fotoId?: string }[]; // Mapeamento de cada foto para seu requisito de origem
+  fotosMapa?: {
+    requisitoId: string;
+    index: number;
+    legenda?: string;
+    fotoId?: string;
+    avaliacao?: AvaliacaoEvidencia5S;
+  }[]; // Mapeamento de cada foto para seu requisito de origem
   linkDrive?: string;
 
   // Rich extensions para o novo modelo

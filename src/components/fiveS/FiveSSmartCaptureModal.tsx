@@ -43,6 +43,7 @@ export interface SmartCaptureExistingPhoto {
   reqName: string;
   legend: string;
   url: string;
+  photoIndex?: number;
 }
 
 interface FiveSSmartCaptureModalProps {
@@ -56,10 +57,15 @@ interface FiveSSmartCaptureModalProps {
     photoBase64: string;
     legend: string;
     attachPhotoToSelected: boolean;
+    sourcePhoto?: {
+      reqId: string;
+      index: number;
+    };
     findings: {
       requisitoId: string;
       avaliacao: FiveSEvaluationSuggestion;
       observacao: string;
+      acaoSugerida?: string;
     }[];
   }) => void;
 }
@@ -90,6 +96,7 @@ export const FiveSSmartCaptureModal: React.FC<FiveSSmartCaptureModalProps> = ({
   const [findings, setFindings] = useState<SmartCaptureEditableFinding[]>([]);
   const [hasAnalyzed, setHasAnalyzed] = useState<boolean>(false);
   const [attachPhotoToSelected, setAttachPhotoToSelected] = useState<boolean>(true);
+  const [selectedExistingSource, setSelectedExistingSource] = useState<{ reqId: string; index: number } | null>(null);
 
   const resetAnalysis = () => {
     setIsAnalyzing(false);
@@ -99,6 +106,7 @@ export const FiveSSmartCaptureModal: React.FC<FiveSSmartCaptureModalProps> = ({
     setFindings([]);
     setHasAnalyzed(false);
     setAttachPhotoToSelected(true);
+    setSelectedExistingSource(null);
   };
 
   useEffect(() => {
@@ -231,6 +239,10 @@ export const FiveSSmartCaptureModal: React.FC<FiveSSmartCaptureModalProps> = ({
       setCapturedPhoto(resolved);
       setLegend(photo.legend || 'Evidência 5S analisada por IA');
       setAttachPhotoToSelected(false);
+      setSelectedExistingSource({
+        reqId: photo.reqId,
+        index: photo.photoIndex ?? 0
+      });
     } catch (err: any) {
       setAiError(err?.message || 'Não foi possível carregar a foto anexada para análise.');
     } finally {
@@ -285,7 +297,10 @@ export const FiveSSmartCaptureModal: React.FC<FiveSSmartCaptureModalProps> = ({
       .map(f => ({
         requisitoId: f.requisitoId,
         avaliacao: f.avaliacao,
-        observacao: f.observacao.trim()
+        observacao: f.observacao.trim(),
+        ...(f.avaliacao !== 'Atende Totalmente' && f.acaoSugerida?.trim()
+          ? { acaoSugerida: f.acaoSugerida.trim() }
+          : {})
       }));
 
     if (selectedFindings.length === 0) return;
@@ -294,6 +309,7 @@ export const FiveSSmartCaptureModal: React.FC<FiveSSmartCaptureModalProps> = ({
       photoBase64: capturedPhoto,
       legend: legend.trim() || 'Evidência 5S analisada por IA',
       attachPhotoToSelected,
+      ...(selectedExistingSource ? { sourcePhoto: selectedExistingSource } : {}),
       findings: selectedFindings
     });
     onClose();

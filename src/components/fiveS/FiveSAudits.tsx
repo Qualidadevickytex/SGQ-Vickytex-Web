@@ -35,7 +35,7 @@ import {
   Auditoria5S,
   Senso5S
 } from '../../types/fiveS';
-import { calculateAuditScore, getClassificationForIndex, checkReincidencia } from '../../utils/fiveSStore';
+import { calculateAuditScore, getClassificationForIndex, checkReincidencia, resolveDominantEvaluationForItem } from '../../utils/fiveSStore';
 import { useAuth } from '../../contexts/AuthContext';
 import { googleDriveService, base64ToBlob } from '../../services/google/drive.service';
 import { compressImage } from '../../utils/imageCompressor';
@@ -116,7 +116,8 @@ export const FiveSAudits: React.FC<FiveSAuditsProps> = ({
   // Requirement Evaluations state for the form
   const [evaluations, setEvaluations] = useState<Record<string, 'Atende Totalmente' | 'Atende Parcialmente' | 'Não Atende' | 'Não Aplicável'>>({});
   const [obsMap, setObsMap] = useState<Record<string, string>>({});
-  const [tempPhotos, setTempPhotos] = useState<Record<string, { file: string; legend: string }[]>>({});
+  const [suggestedActionMap, setSuggestedActionMap] = useState<Record<string, string>>({});
+  const [tempPhotos, setTempPhotos] = useState<Record<string, { file: string; legend: string; avaliacao?: FiveSEvaluationSuggestion }[]>>({});
   const [cameraModal, setCameraModal] = useState<{
     isOpen: boolean;
     reqId: string;
@@ -191,15 +192,19 @@ export const FiveSAudits: React.FC<FiveSAuditsProps> = ({
     const auditPhotos = fotos.filter(
       f => f.auditoriaId === editAudit.id || (editAudit.codigo && f.auditoriaId === editAudit.codigo)
     );
-    const phtMap: Record<string, { file: string; legend: string }[]> = {};
-    const seenUrls = new Set<string>();
+    const phtMap: Record<string, { file: string; legend: string; avaliacao?: FiveSEvaluationSuggestion }[]> = {};
+    const seenKeys = new Set<string>();
 
     auditPhotos.forEach(p => {
       const reqKey = resolvePhotoReqId(p, auditItens);
       if (reqKey && p.url) {
         if (!phtMap[reqKey]) phtMap[reqKey] = [];
-        phtMap[reqKey].push({ file: p.url, legend: p.legenda || 'Evidência fotográfica' });
-        seenUrls.add(p.url);
+        phtMap[reqKey].push({
+          file: p.url,
+          legend: p.legenda || 'Evidência fotográfica',
+          ...(p.avaliacao ? { avaliacao: p.avaliacao } : {})
+        });
+        seenKeys.add(`${reqKey}::${p.url}`);
       }
     });
 
@@ -207,13 +212,17 @@ export const FiveSAudits: React.FC<FiveSAuditsProps> = ({
     if (editAudit.fotosMapa && editAudit.fotosMapa.length > 0 && editAudit.fotos && editAudit.fotos.length > 0) {
       editAudit.fotosMapa.forEach(entry => {
         const url = editAudit.fotos?.[entry.index];
-        if (!url || seenUrls.has(url)) return;
+        if (!url) return;
         const matchedReq = requisitos.find(r => r.id === entry.requisitoId || r.codigo === entry.requisitoId);
         const reqKey = matchedReq ? matchedReq.id : entry.requisitoId;
-        if (reqKey) {
+        if (reqKey && !seenKeys.has(`${reqKey}::${url}`)) {
           if (!phtMap[reqKey]) phtMap[reqKey] = [];
-          phtMap[reqKey].push({ file: url, legend: entry.legenda || 'Evidência fotográfica' });
-          seenUrls.add(url);
+          phtMap[reqKey].push({
+            file: url,
+            legend: entry.legenda || 'Evidência fotográfica',
+            ...(entry.avaliacao ? { avaliacao: entry.avaliacao } : {})
+          });
+          seenKeys.add(`${reqKey}::${url}`);
         }
       });
     }
@@ -278,12 +287,17 @@ export const FiveSAudits: React.FC<FiveSAuditsProps> = ({
       const auditItens = itens.filter(it => it.auditoriaId === editAudit.id);
       const evals: typeof evaluations = {};
       const obss: typeof obsMap = {};
+      const suggestedActions: Record<string, string> = {};
       auditItens.forEach(it => {
         evals[it.requisitoId] = it.avaliacao;
         obss[it.requisitoId] = it.observacoes;
+        if (it.sugestaoCorretiva) {
+          suggestedActions[it.requisitoId] = it.sugestaoCorretiva;
+        }
       });
       setEvaluations(evals);
       setObsMap(obss);
+      setSuggestedActionMap(suggestedActions);
 
       // Extract photos preserving each photo's exact requisitoId
       const { phtMap, usedFallback } = buildPhotosMapForAudit(editAudit, auditItens);
@@ -303,6 +317,7 @@ export const FiveSAudits: React.FC<FiveSAuditsProps> = ({
       });
       setEvaluations(defaultEvals);
       setObsMap({});
+      setSuggestedActionMap({});
       setTempPhotos({});
       setLoadedWithFallback(false);
     }
@@ -357,32 +372,31 @@ export const FiveSAudits: React.FC<FiveSAuditsProps> = ({
     const reqId = cameraModal.reqId;
     setPhotosEdited(true);
 
+    const currentList = [...(tempPhotos[reqId] || [])];
     if (existingPhotoIndex !== undefined) {
-      setTempPhotos(prev => {
-        const currentList = [...(prev[reqId] || [])];
-        if (currentList[existingPhotoIndex]) {
-          currentList[existingPhotoIndex] = {
-            ...currentList[existingPhotoIndex],
-            legend
-          };
-        }
-        return {
-          ...prev,
-          [reqId]: currentList
+      if (currentList[existingPhotoIndex]) {
+        currentList[existingPhotoIndex] = {
+          ...currentList[existingPhotoIndex],
+          legend,
+          ...(aiSuggestion ? { avaliacao: aiSuggestion.avaliacao } : {})
         };
-      });
+      }
     } else {
-      setTempPhotos(prev => {
-        const currentList = prev[reqId] || [];
-        return {
-          ...prev,
-          [reqId]: [...currentList, { file: base64Image, legend }]
-        };
+      currentList.push({
+        file: base64Image,
+        legend,
+        ...(aiSuggestion ? { avaliacao: aiSuggestion.avaliacao } : {})
       });
     }
 
+    setTempPhotos(prev => ({
+      ...prev,
+      [reqId]: currentList
+    }));
+
     if (aiSuggestion) {
-      setEvaluations(prev => ({ ...prev, [reqId]: aiSuggestion.avaliacao }));
+      const dominant = resolveDominantEvaluationForItem(currentList.map(p => p.avaliacao)) || aiSuggestion.avaliacao;
+      setEvaluations(prev => ({ ...prev, [reqId]: dominant }));
       if (aiSuggestion.observacao?.trim()) {
         setObsMap(prev => {
           const existing = (prev[reqId] || '').trim();
@@ -392,11 +406,26 @@ export const FiveSAudits: React.FC<FiveSAuditsProps> = ({
           return { ...prev, [reqId]: `${existing} | ${nextObs}` };
         });
       }
-      showNotification(
-        existingPhotoIndex !== undefined
-          ? `Parecer da IA (${aiSuggestion.avaliacao}) aplicado à foto anexada!`
-          : `Evidência inserida e parecer da IA (${aiSuggestion.avaliacao}) aplicado!`
-      );
+      if (aiSuggestion.avaliacao !== 'Atende Totalmente' && aiSuggestion.acaoSugerida?.trim()) {
+        setSuggestedActionMap(prev => {
+          const existing = (prev[reqId] || '').trim();
+          const nextAction = aiSuggestion.acaoSugerida!.trim();
+          if (!existing) return { ...prev, [reqId]: nextAction };
+          if (existing.includes(nextAction)) return prev;
+          return { ...prev, [reqId]: `${existing} | ${nextAction}` };
+        });
+      }
+      if (dominant !== aiSuggestion.avaliacao) {
+        showNotification(
+          `Parecer da foto (${aiSuggestion.avaliacao}) registrado! No item prevalece "${dominant}" pelas evidências.`
+        );
+      } else {
+        showNotification(
+          existingPhotoIndex !== undefined
+            ? `Parecer da IA (${dominant}) aplicado à foto anexada!`
+            : `Evidência inserida e parecer da IA (${dominant}) aplicado!`
+        );
+      }
     } else if (existingPhotoIndex !== undefined) {
       showNotification('Legenda da evidência atualizada!');
     }
@@ -407,18 +436,65 @@ export const FiveSAudits: React.FC<FiveSAuditsProps> = ({
     photoBase64: string;
     legend: string;
     attachPhotoToSelected: boolean;
+    sourcePhoto?: {
+      reqId: string;
+      index: number;
+    };
     findings: {
       requisitoId: string;
       avaliacao: FiveSEvaluationSuggestion;
       observacao: string;
+      acaoSugerida?: string;
     }[];
   }) => {
     if (payload.findings.length === 0) return;
 
+    const nextTempPhotos: Record<string, { file: string; legend: string; avaliacao?: FiveSEvaluationSuggestion }[]> = {
+      ...tempPhotos
+    };
+    let didUpdateTempPhotos = false;
+
+    if (payload.attachPhotoToSelected) {
+      didUpdateTempPhotos = true;
+      payload.findings.forEach(f => {
+        const list = nextTempPhotos[f.requisitoId] || [];
+        nextTempPhotos[f.requisitoId] = [
+          ...list,
+          { file: payload.photoBase64, legend: payload.legend, avaliacao: f.avaliacao }
+        ];
+      });
+    } else if (payload.sourcePhoto) {
+      const sourceFinding = payload.findings.find(f => f.requisitoId === payload.sourcePhoto?.reqId);
+      const sourceList = [...(nextTempPhotos[payload.sourcePhoto.reqId] || [])];
+      if (sourceFinding && sourceList[payload.sourcePhoto.index]) {
+        sourceList[payload.sourcePhoto.index] = {
+          ...sourceList[payload.sourcePhoto.index],
+          avaliacao: sourceFinding.avaliacao
+        };
+        nextTempPhotos[payload.sourcePhoto.reqId] = sourceList;
+        didUpdateTempPhotos = true;
+      }
+    }
+
+    if (didUpdateTempPhotos) {
+      setPhotosEdited(true);
+      setTempPhotos(nextTempPhotos);
+    }
+
     setEvaluations(prev => {
       const next = { ...prev };
       payload.findings.forEach(f => {
-        next[f.requisitoId] = f.avaliacao;
+        const photoRatings = (nextTempPhotos[f.requisitoId] || [])
+          .map(p => p.avaliacao)
+          .filter((ev): ev is FiveSEvaluationSuggestion => Boolean(ev));
+
+        const alreadyIncludedInPhotos =
+          payload.attachPhotoToSelected ||
+          (payload.sourcePhoto?.reqId === f.requisitoId &&
+            Boolean(nextTempPhotos[f.requisitoId]?.[payload.sourcePhoto.index]));
+
+        const pool = alreadyIncludedInPhotos ? photoRatings : [...photoRatings, f.avaliacao];
+        next[f.requisitoId] = resolveDominantEvaluationForItem(pool) || f.avaliacao;
       });
       return next;
     });
@@ -438,17 +514,21 @@ export const FiveSAudits: React.FC<FiveSAuditsProps> = ({
       return next;
     });
 
-    if (payload.attachPhotoToSelected) {
-      setPhotosEdited(true);
-      setTempPhotos(prev => {
-        const next = { ...prev };
-        payload.findings.forEach(f => {
-          const list = next[f.requisitoId] || [];
-          next[f.requisitoId] = [...list, { file: payload.photoBase64, legend: payload.legend }];
-        });
-        return next;
+    setSuggestedActionMap(prev => {
+      const next = { ...prev };
+      payload.findings.forEach(f => {
+        if (f.avaliacao === 'Atende Totalmente') return;
+        const action = f.acaoSugerida?.trim();
+        if (!action) return;
+        const existing = (next[f.requisitoId] || '').trim();
+        if (!existing) {
+          next[f.requisitoId] = action;
+        } else if (!existing.includes(action)) {
+          next[f.requisitoId] = `${existing} | ${action}`;
+        }
       });
-    }
+      return next;
+    });
 
     showNotification(`IA aplicou ${payload.findings.length} apontamento(s) no checklist 5S!`);
   };
@@ -480,14 +560,20 @@ export const FiveSAudits: React.FC<FiveSAuditsProps> = ({
   // Remove uploaded photo
   const handleRemovePhoto = (reqId: string, index: number) => {
     setPhotosEdited(true);
-    setTempPhotos(prev => {
-      const currentList = [...(prev[reqId] || [])];
-      currentList.splice(index, 1);
-      return {
-        ...prev,
-        [reqId]: currentList
-      };
-    });
+    const currentList = [...(tempPhotos[reqId] || [])];
+    const [removed] = currentList.splice(index, 1);
+
+    setTempPhotos(prev => ({
+      ...prev,
+      [reqId]: currentList
+    }));
+
+    if (removed?.avaliacao) {
+      const dominant = resolveDominantEvaluationForItem(currentList.map(p => p.avaliacao));
+      if (dominant) {
+        setEvaluations(prev => ({ ...prev, [reqId]: dominant }));
+      }
+    }
   };
 
   // Move photo from one requirement item to another
@@ -496,18 +582,33 @@ export const FiveSAudits: React.FC<FiveSAuditsProps> = ({
       setMovingPhoto(null);
       return;
     }
+    const sourceList = [...(tempPhotos[fromReqId] || [])];
+    const [moved] = sourceList.splice(index, 1);
+    if (!moved) {
+      setMovingPhoto(null);
+      return;
+    }
+    const targetList = [...(tempPhotos[toReqId] || []), moved];
+
     setPhotosEdited(true);
-    setTempPhotos(prev => {
-      const sourceList = [...(prev[fromReqId] || [])];
-      const [moved] = sourceList.splice(index, 1);
-      if (!moved) return prev;
-      const targetList = [...(prev[toReqId] || []), moved];
-      return {
-        ...prev,
-        [fromReqId]: sourceList,
-        [toReqId]: targetList
-      };
-    });
+    setTempPhotos(prev => ({
+      ...prev,
+      [fromReqId]: sourceList,
+      [toReqId]: targetList
+    }));
+
+    if (moved.avaliacao) {
+      const fromDominant = resolveDominantEvaluationForItem(sourceList.map(p => p.avaliacao));
+      const toDominant = resolveDominantEvaluationForItem(targetList.map(p => p.avaliacao));
+      if (fromDominant || toDominant) {
+        setEvaluations(prev => ({
+          ...prev,
+          ...(fromDominant ? { [fromReqId]: fromDominant } : {}),
+          ...(toDominant ? { [toReqId]: toDominant } : {})
+        }));
+      }
+    }
+
     setMovingPhoto(null);
     const destReq = requisitos.find(r => r.id === toReqId);
     showNotification(`Evidência movida para ${destReq ? `${destReq.codigo} - ${destReq.nome}` : 'o item selecionado'}.`);
@@ -543,7 +644,7 @@ export const FiveSAudits: React.FC<FiveSAuditsProps> = ({
     const classification = getClassificationForIndex(scores.indiceConformidade, classificacoes);
 
     // Google Drive Sync Flow (Opcional - caso haja token OAuth do Google Drive ativo)
-    let uploadedTempPhotos: Record<string, { file: string; legend: string }[]> = {};
+    let uploadedTempPhotos: Record<string, { file: string; legend: string; avaliacao?: FiveSEvaluationSuggestion }[]> = {};
     const driveToken = (googleOAuthToken && googleDriveService.isGoogleAccessToken(googleOAuthToken)) 
       ? googleOAuthToken 
       : (googleDriveService.isGoogleAccessToken(accessToken) ? accessToken : null);
@@ -559,7 +660,7 @@ export const FiveSAudits: React.FC<FiveSAuditsProps> = ({
 
         // 3. Fazer upload de cada nova foto
         for (const [reqId, rawPhotoList] of Object.entries(tempPhotos)) {
-          const photoList = rawPhotoList as { file: string; legend: string }[];
+          const photoList = rawPhotoList as { file: string; legend: string; avaliacao?: FiveSEvaluationSuggestion }[];
           uploadedTempPhotos[reqId] = [];
           for (let pIdx = 0; pIdx < photoList.length; pIdx++) {
             const photo = photoList[pIdx];
@@ -569,7 +670,8 @@ export const FiveSAudits: React.FC<FiveSAuditsProps> = ({
               const driveFileId = await googleDriveService.uploadFile(blob, fileName, mimeType, auditFolderId, driveToken);
               uploadedTempPhotos[reqId].push({
                 file: `gdrive://${driveFileId}`,
-                legend: photo.legend
+                legend: photo.legend,
+                ...(photo.avaliacao ? { avaliacao: photo.avaliacao } : {})
               });
             } else {
               uploadedTempPhotos[reqId].push(photo);
@@ -591,12 +693,18 @@ export const FiveSAudits: React.FC<FiveSAuditsProps> = ({
     // Coleta fotos com mapeamento exato de requisito (respeitando limite seguro de ~650KB no doc da auditoria;
     // 100% das fotos são persistidas individualmente na coleção 'fives_photos')
     const allAuditPhotoUrls: string[] = [];
-    const fotosMapa: { requisitoId: string; index: number; legenda?: string; fotoId?: string }[] = [];
+    const fotosMapa: {
+      requisitoId: string;
+      index: number;
+      legenda?: string;
+      fotoId?: string;
+      avaliacao?: FiveSEvaluationSuggestion;
+    }[] = [];
     let embeddedBytes = 0;
     const MAX_EMBEDDED_BYTES = 650_000;
 
     Object.entries(uploadedTempPhotos).forEach(([reqId, rawList]) => {
-      const pList = rawList as { file: string; legend: string }[];
+      const pList = rawList as { file: string; legend: string; avaliacao?: FiveSEvaluationSuggestion }[];
       pList.forEach((p, pIdx) => {
         if (p && p.file) {
           const approxBytes = p.file.length;
@@ -608,7 +716,8 @@ export const FiveSAudits: React.FC<FiveSAuditsProps> = ({
               requisitoId: reqId,
               index,
               legenda: p.legend || 'Evidência fotográfica',
-              fotoId: `foto-${auditId}-${reqId}-${pIdx}`
+              fotoId: `foto-${auditId}-${reqId}-${pIdx}`,
+              ...(p.avaliacao ? { avaliacao: p.avaliacao } : {})
             });
           }
         }
@@ -648,6 +757,7 @@ export const FiveSAudits: React.FC<FiveSAuditsProps> = ({
 
     scores.calculatedItems.forEach(calcItem => {
       const itemId = `item-${auditId}-${calcItem.requisitoId}`;
+      const sugestaoCorretiva = (suggestedActionMap[calcItem.requisitoId!] || '').trim();
       const itemToSave: ItemAuditado = {
         id: itemId,
         auditoriaId: auditId,
@@ -655,6 +765,7 @@ export const FiveSAudits: React.FC<FiveSAuditsProps> = ({
         avaliacao: calcItem.avaliacao!,
         pontos: calcItem.pontos!,
         observacoes: obsMap[calcItem.requisitoId!] || '',
+        ...(sugestaoCorretiva ? { sugestaoCorretiva } : {}),
         reincidenciaCount: calcItem.reincidenciaCount || 0,
         penalidadeAplicada: calcItem.penalidadeAplicada || 0,
         planoAcaoId: undefined
@@ -672,7 +783,8 @@ export const FiveSAudits: React.FC<FiveSAuditsProps> = ({
           url: pht.file,
           legenda: pht.legend,
           data: auditDate,
-          usuario: auditorName
+          usuario: auditorName,
+          ...(pht.avaliacao ? { avaliacao: pht.avaliacao } : {})
         });
       });
 
@@ -924,7 +1036,7 @@ export const FiveSAudits: React.FC<FiveSAuditsProps> = ({
           {/* Galeria de Fotos Geral da Auditoria */}
           {(() => {
             const linkedPhotos = fotos.filter(f => f.auditoriaId === viewingAudit.id || f.auditoriaId === viewingAudit.codigo);
-            const allAuditPhotos = [
+            const rawAuditPhotos = [
               ...linkedPhotos,
               ...(viewingAudit.fotos || []).filter(url => !linkedPhotos.some(f => f.url === url)).map((url, idx) => ({
                 id: `audit-photo-${idx}`,
@@ -934,6 +1046,23 @@ export const FiveSAudits: React.FC<FiveSAuditsProps> = ({
                 legenda: `Evidência Fotográfica ${idx + 1}`
               }))
             ];
+
+            const uniquePhotosByUrl = new Map<string, (typeof rawAuditPhotos)[number]>();
+            rawAuditPhotos.forEach(photo => {
+              const key = (photo.url || '').trim();
+              if (!key) return;
+              const existing = uniquePhotosByUrl.get(key);
+              if (!existing) {
+                uniquePhotosByUrl.set(key, photo);
+              } else {
+                const isGenericExisting = !existing.legenda || /^evidência fotográfica(\s+\d+)?$/i.test(existing.legenda.trim());
+                const isBetterNext = Boolean(photo.legenda && !/^evidência fotográfica(\s+\d+)?$/i.test(photo.legenda.trim()));
+                if (isGenericExisting && isBetterNext) {
+                  uniquePhotosByUrl.set(key, photo);
+                }
+              }
+            });
+            const allAuditPhotos = Array.from(uniquePhotosByUrl.values());
 
             if (allAuditPhotos.length === 0) return null;
 
@@ -1079,6 +1208,13 @@ export const FiveSAudits: React.FC<FiveSAuditsProps> = ({
                       <div className="p-2.5 bg-slate-50 dark:bg-slate-950/40 rounded-lg text-[11px] text-slate-600 dark:text-slate-400 border-l-2 border-slate-300">
                         <span className="font-bold uppercase text-[9px] text-slate-400 block mb-0.5">Observações do Auditor:</span>
                         {item.observacoes}
+                      </div>
+                    )}
+
+                    {item?.sugestaoCorretiva && (
+                      <div className="p-2.5 bg-indigo-50/70 dark:bg-indigo-950/30 rounded-lg text-[11px] text-slate-700 dark:text-slate-300 border-l-2 border-indigo-400">
+                        <span className="font-bold uppercase text-[9px] text-indigo-600 dark:text-indigo-400 block mb-0.5">Sugestão Corretiva:</span>
+                        {item.sugestaoCorretiva}
                       </div>
                     )}
 
@@ -1251,17 +1387,31 @@ export const FiveSAudits: React.FC<FiveSAuditsProps> = ({
                       </div>
                     </div>
 
-                    {/* Observations field */}
+                    {/* Observations & Corrective Suggestion fields */}
                     <div className="grid grid-cols-1 md:grid-cols-2 gap-4 pt-1">
-                      <div className="space-y-1">
-                        <label className="block text-[9px] font-bold text-slate-400 uppercase">Observações do Requisito</label>
-                        <input
-                          type="text"
-                          placeholder="Digite anotações ou desvios identificados..."
-                          value={obsMap[req.id] || ''}
-                          onChange={(e) => setObsMap(prev => ({ ...prev, [req.id]: e.target.value }))}
-                          className="w-full bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg p-2 text-xs"
-                        />
+                      <div className="space-y-2">
+                        <div className="space-y-1">
+                          <label className="block text-[9px] font-bold text-slate-400 uppercase">Observações do Requisito</label>
+                          <input
+                            type="text"
+                            placeholder="Digite anotações ou desvios identificados..."
+                            value={obsMap[req.id] || ''}
+                            onChange={(e) => setObsMap(prev => ({ ...prev, [req.id]: e.target.value }))}
+                            className="w-full bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg p-2 text-xs"
+                          />
+                        </div>
+                        {(suggestedActionMap[req.id] || evalVal === 'Atende Parcialmente' || evalVal === 'Não Atende') && (
+                          <div className="space-y-1">
+                            <label className="block text-[9px] font-bold text-indigo-500 dark:text-indigo-400 uppercase">Sugestão Corretiva</label>
+                            <input
+                              type="text"
+                              placeholder="Ação corretiva sugerida pela IA ou auditor..."
+                              value={suggestedActionMap[req.id] || ''}
+                              onChange={(e) => setSuggestedActionMap(prev => ({ ...prev, [req.id]: e.target.value }))}
+                              className="w-full bg-indigo-50/50 dark:bg-indigo-950/20 border border-indigo-200/80 dark:border-indigo-900/50 rounded-lg p-2 text-xs"
+                            />
+                          </div>
+                        )}
                       </div>
 
                       {/* Evidence Photo upload & live camera */}
@@ -1301,7 +1451,15 @@ export const FiveSAudits: React.FC<FiveSAuditsProps> = ({
 
                           <div className="flex flex-wrap gap-2 overflow-x-auto py-1">
                             {(tempPhotos[req.id] || []).map((pht, pIdx) => (
-                              <div key={pIdx} className="relative group w-14 h-14 rounded-lg overflow-hidden border border-slate-300 dark:border-slate-700 bg-black shrink-0 shadow-xs">
+                              <div
+                                key={pIdx}
+                                className="relative group w-14 h-14 rounded-lg overflow-hidden border border-slate-300 dark:border-slate-700 bg-black shrink-0 shadow-xs"
+                                title={
+                                  pht.avaliacao
+                                    ? `${pht.legend || `Foto ${pIdx + 1}`} • ${pht.avaliacao}`
+                                    : (pht.legend || `Foto ${pIdx + 1}`)
+                                }
+                              >
                                 <DriveImage
                                   url={pht.file}
                                   accessToken={accessToken}
@@ -1310,8 +1468,19 @@ export const FiveSAudits: React.FC<FiveSAuditsProps> = ({
                                   alt={pht.legend || 'Evidência'}
                                   onClick={() => setLightboxImage(pht.file)}
                                 />
-                                <div className="absolute bottom-0 inset-x-0 bg-black/75 text-[8px] text-white font-medium px-1 py-0.5 truncate text-center pointer-events-none">
-                                  {pht.legend || `Foto ${pIdx + 1}`}
+                                <div className="absolute bottom-0 inset-x-0 bg-black/75 text-[8px] text-white font-medium px-1 py-0.5 truncate text-center pointer-events-none flex items-center justify-center gap-1">
+                                  {pht.avaliacao && (
+                                    <span
+                                      className={`inline-block w-1.5 h-1.5 rounded-full shrink-0 ${
+                                        pht.avaliacao === 'Atende Totalmente'
+                                          ? 'bg-emerald-400'
+                                          : pht.avaliacao === 'Atende Parcialmente'
+                                            ? 'bg-amber-400'
+                                            : 'bg-rose-400'
+                                      }`}
+                                    />
+                                  )}
+                                  <span className="truncate">{pht.legend || `Foto ${pIdx + 1}`}</span>
                                 </div>
                                 <button
                                   type="button"
@@ -1469,8 +1638,14 @@ export const FiveSAudits: React.FC<FiveSAuditsProps> = ({
                 ) : (
                     filteredAudits.map((item) => {
                       const existingPhotos = fotos.filter(f => f.auditoriaId === item.id || (item.codigo && f.auditoriaId === item.codigo));
-                      const fallbackUrls = (item.fotos || []).filter(url => !existingPhotos.some(f => f.url === url));
-                      const photoCount = existingPhotos.length + fallbackUrls.length;
+                      const uniquePhotoUrls = new Set<string>();
+                      existingPhotos.forEach(f => {
+                        if (f.url?.trim()) uniquePhotoUrls.add(f.url.trim());
+                      });
+                      (item.fotos || []).forEach(url => {
+                        if (url?.trim()) uniquePhotoUrls.add(url.trim());
+                      });
+                      const photoCount = uniquePhotoUrls.size;
 
                       return (
                         <tr key={item.id} className="hover:bg-slate-50/40 dark:hover:bg-slate-800/10">
@@ -1696,7 +1871,8 @@ export const FiveSAudits: React.FC<FiveSAuditsProps> = ({
             reqCode: req.codigo,
             reqName: req.nome,
             legend: p.legend || `Evidência ${req.codigo}`,
-            url: p.file
+            url: p.file,
+            photoIndex: idx
           }));
         })}
         resolveImageUrl={resolveStoredPhotoToBase64}

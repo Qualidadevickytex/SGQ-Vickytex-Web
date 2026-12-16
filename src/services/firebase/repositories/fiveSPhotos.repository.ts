@@ -26,7 +26,15 @@ class FiveSPhotosRepositoryClass extends BaseRepository<Fotografia5S> {
     }
   }
 
+  private normalizeAvaliacao(val: any): Fotografia5S['avaliacao'] | undefined {
+    if (val === 'Atende Totalmente' || val === 'Atende Parcialmente' || val === 'Não Atende') {
+      return val;
+    }
+    return undefined;
+  }
+
   protected mapRecord(rec: any): Fotografia5S {
+    const avaliacao = this.normalizeAvaliacao(rec.avaliacao);
     return {
       id: rec.id,
       itemAuditadoId: rec.itemAuditadoId || rec.item_auditado_id || '',
@@ -36,11 +44,13 @@ class FiveSPhotosRepositoryClass extends BaseRepository<Fotografia5S> {
       legenda: rec.legenda || '',
       data: rec.data || new Date().toISOString(),
       usuario: rec.usuario || '',
-      observacoes: rec.observacoes || ''
+      observacoes: rec.observacoes || '',
+      ...(avaliacao ? { avaliacao } : {})
     };
   }
 
   protected mapToPayload(data: Partial<Fotografia5S>): any {
+    const avaliacao = this.normalizeAvaliacao(data.avaliacao);
     return {
       itemAuditadoId: data.itemAuditadoId || '',
       requisitoId: data.requisitoId || '',
@@ -49,7 +59,8 @@ class FiveSPhotosRepositoryClass extends BaseRepository<Fotografia5S> {
       legenda: data.legenda || '',
       data: data.data || new Date().toISOString(),
       usuario: data.usuario || '',
-      observacoes: data.observacoes || ''
+      observacoes: data.observacoes || '',
+      ...(avaliacao ? { avaliacao } : {})
     };
   }
 

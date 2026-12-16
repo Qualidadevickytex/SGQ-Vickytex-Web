@@ -8,7 +8,8 @@ import {
   ItemAuditado, 
   Fotografia5S, 
   PlanoAcao5S,
-  Auditoria5S 
+  Auditoria5S,
+  AvaliacaoEvidencia5S
 } from '../types/fiveS';
 
 // --- SEED INITIAL DATA ---
@@ -394,7 +395,8 @@ export const setStoreData = <T>(key: string, data: T): void => {
           prev.requisitoId !== photo.requisitoId ||
           prev.itemAuditadoId !== photo.itemAuditadoId ||
           prev.legenda !== photo.legenda ||
-          prev.auditoriaId !== photo.auditoriaId;
+          prev.auditoriaId !== photo.auditoriaId ||
+          prev.avaliacao !== photo.avaliacao;
 
         if (changed) {
           pendingPhotoDeletes.delete(photo.id);
@@ -439,6 +441,51 @@ export const getClassificationForIndex = (index: number, classifications: Classi
   if (matched) return matched;
   // Fallback
   return classifications.sort((a,b) => a.min - b.min)[0];
+};
+
+const PHOTO_EVALUATION_SEVERITY_RANK: Record<AvaliacaoEvidencia5S, number> = {
+  'Não Atende': 3,
+  'Atende Parcialmente': 2,
+  'Atende Totalmente': 1
+};
+
+/**
+ * Resolves the dominant classification for a 5S requirement based on its photo evidences:
+ * - Most frequent classification wins.
+ * - Ties break by severity order: Não Atende > Atende Parcialmente > Atende Totalmente.
+ */
+export const resolveDominantEvaluationForItem = (
+  evaluationsList: Array<AvaliacaoEvidencia5S | undefined | null>
+): AvaliacaoEvidencia5S | null => {
+  const counts: Record<AvaliacaoEvidencia5S, number> = {
+    'Não Atende': 0,
+    'Atende Parcialmente': 0,
+    'Atende Totalmente': 0
+  };
+
+  evaluationsList.forEach(ev => {
+    if (ev && ev in counts) {
+      counts[ev] += 1;
+    }
+  });
+
+  let winner: AvaliacaoEvidencia5S | null = null;
+  let maxCount = 0;
+
+  (['Não Atende', 'Atende Parcialmente', 'Atende Totalmente'] as AvaliacaoEvidencia5S[]).forEach(rating => {
+    const count = counts[rating];
+    if (count === 0) return;
+    if (
+      !winner ||
+      count > maxCount ||
+      (count === maxCount && PHOTO_EVALUATION_SEVERITY_RANK[rating] > PHOTO_EVALUATION_SEVERITY_RANK[winner])
+    ) {
+      winner = rating;
+      maxCount = count;
+    }
+  });
+
+  return winner;
 };
 
 /**
