@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import { 
   Plus, 
   Search, 
@@ -17,6 +17,8 @@ import {
   Download,
   ChevronRight,
   ChevronDown,
+  ChevronUp,
+  Clock,
   User,
   Image as ImageIcon,
   Sparkles,
@@ -41,7 +43,8 @@ import {
   checkReincidencia,
   resolveDominantEvaluationForItem,
   isLegacyFivePointScaleAudit,
-  normalizeFiveSScoreValue
+  normalizeFiveSScoreValue,
+  getLocalTodayIso
 } from '../../utils/fiveSStore';
 import { useAuth } from '../../contexts/AuthContext';
 import { googleDriveService, base64ToBlob } from '../../services/google/drive.service';
@@ -100,6 +103,50 @@ const removeTextSegment = (
 
   return existingText;
 };
+
+interface ActivePriorPlanInfo {
+  plan: PlanoAcao5S;
+  audit: Auditoria5S;
+  prazoIso: string;
+  prazoFormatted: string;
+  auditDateFormatted: string;
+  isAuditDateToday: boolean;
+  daysRemaining: number;
+  desvioTexto: string;
+  observacaoAnterior: string;
+  acaoTexto: string;
+  photos: { url: string; legenda: string }[];
+}
+
+const normalizeDeadlineToIso = (raw?: string): string => {
+  const clean = (raw || '').trim();
+  if (!clean) return '';
+  if (/^\d{4}-\d{2}-\d{2}$/.test(clean)) return clean;
+  const brMatch = clean.match(/^(\d{2})\/(\d{2})\/(\d{4})$/);
+  if (brMatch) {
+    return `${brMatch[3]}-${brMatch[2]}-${brMatch[1]}`;
+  }
+  return '';
+};
+
+const formatIsoToBrDate = (iso?: string): string => {
+  const clean = (iso || '').trim();
+  if (!clean) return '-';
+  if (/^\d{4}-\d{2}-\d{2}$/.test(clean)) {
+    return clean.split('-').reverse().join('/');
+  }
+  return clean;
+};
+
+const calculateDaysBetweenIso = (fromIso: string, toIso: string): number => {
+  const [fy, fm, fd] = fromIso.split('-').map(Number);
+  const [ty, tm, td] = toIso.split('-').map(Number);
+  if (!fy || !fm || !fd || !ty || !tm || !td) return 0;
+  const fromUtc = Date.UTC(fy, fm - 1, fd);
+  const toUtc = Date.UTC(ty, tm - 1, td);
+  return Math.round((toUtc - fromUtc) / 86400000);
+};
+
 
 interface FiveSAuditsProps {
   auditorias: Auditoria5S[];
@@ -194,6 +241,7 @@ export const FiveSAudits: React.FC<FiveSAuditsProps> = ({
   const [loadedWithFallback, setLoadedWithFallback] = useState(false);
   const [movingPhoto, setMovingPhoto] = useState<{ fromReqId: string; index: number } | null>(null);
   const [isSmartCaptureOpen, setIsSmartCaptureOpen] = useState(false);
+  const [collapsedActivePlans, setCollapsedActivePlans] = useState<Record<string, boolean>>({});
 
   // Lightbox
   const [lightboxImage, setLightboxImage] = useState<string | null>(null);
@@ -305,6 +353,155 @@ export const FiveSAudits: React.FC<FiveSAuditsProps> = ({
 
     return { phtMap, usedFallback };
   };
+
+  // Mapeia planos de ação anteriores ainda dentro do prazo para o setor/data da auditoria atual
+  const inDeadlinePlansByReqId = useMemo<Record<string, ActivePriorPlanInfo[]>>(() => {
+    const map: Record<string, ActivePriorPlanInfo[]> = {};
+    if (!selectedSectorId || planos.length === 0) return map;
+
+    const todayIso = getLocalTodayIso();
+    const comparisonDate = normalizeDeadlineToIso(auditDate) || todayIso;
+    const comparisonDateFormatted = formatIsoToBrDate(comparisonDate);
+    const isAuditDateToday = comparisonDate === todayIso;
+    const selectedSectorObj = setores.find(s => s.id === selectedSectorId);
+    const selectedSectorNameLower = (selectedSectorObj?.nome || '').trim().toLowerCase();
+    const auditById = new Map<string, Auditoria5S>(auditorias.map(a => [a.id, a]));
+
+    planos.forEach(plan => {
+      if (plan.status === 'Concluído') return;
+
+      const prazoIso = normalizeDeadlineToIso(plan.prazo);
+      if (!prazoIso || prazoIso < comparisonDate) return;
+
+      const originAudit = auditById.get(plan.auditoriaId);
+      if (!originAudit) return;
+      if (editingAuditId && originAudit.id === editingAuditId) return;
+
+      const sameSector =
+        originAudit.setorId === selectedSectorId ||
+        (selectedSectorNameLower !== '' && (originAudit.setor || '').trim().toLowerCase() === selectedSectorNameLower);
+      if (!sameSector) return;
+
+      const originDateIso = normalizeDeadlineToIso(originAudit.dataAuditoria);
+      if (originDateIso && comparisonDate && originDateIso > comparisonDate) return;
+
+      const matchedReq = requisitos.find(r => r.id === plan.requisitoId || r.codigo === plan.requisitoId);
+      const reqId = matchedReq?.id || plan.requisitoId;
+      const reqCode = matchedReq?.codigo || '';
+      if (!reqId) return;
+
+      const auditItem = itens.find(
+        it =>
+          (it.auditoriaId === originAudit.id || (originAudit.codigo && it.auditoriaId === originAudit.codigo)) &&
+          (it.requisitoId === reqId || (reqCode && it.requisitoId === reqCode))
+      );
+
+      const observacaoAnterior = (auditItem?.observacoes || '').trim();
+      const autoPrefix = 'Desvio identificado no requisito ';
+      let desvioTexto = (plan.desvioApontado || '').trim();
+      let acaoTexto = (plan.acaoCorretiva || '').trim();
+
+      if (!desvioTexto && plan.descricao) {
+        if (plan.descricao.startsWith(autoPrefix)) {
+          desvioTexto = plan.descricao.trim();
+        } else if (!acaoTexto) {
+          acaoTexto = plan.descricao.trim();
+        }
+      }
+
+      // Resolve fotos da auditoria anterior vinculadas a este requisito
+      const seenUrls = new Set<string>();
+      const prevPhotos: { url: string; legenda: string }[] = [];
+
+      fotos.forEach(f => {
+        const sameAudit = f.auditoriaId === originAudit.id || (originAudit.codigo && f.auditoriaId === originAudit.codigo);
+        if (!sameAudit || !f.url) return;
+        const sameReq =
+          f.requisitoId === reqId ||
+          (reqCode && f.requisitoId === reqCode) ||
+          (auditItem && f.itemAuditadoId === auditItem.id);
+        if (sameReq && !seenUrls.has(f.url)) {
+          seenUrls.add(f.url);
+          prevPhotos.push({ url: f.url, legenda: f.legenda || 'Evidência anterior' });
+        }
+      });
+
+      if (prevPhotos.length === 0 && originAudit.fotosMapa && originAudit.fotosMapa.length > 0 && originAudit.fotos && originAudit.fotos.length > 0) {
+        originAudit.fotosMapa.forEach(m => {
+          if (m.requisitoId === reqId || (reqCode && m.requisitoId === reqCode)) {
+            const url = originAudit.fotos?.[m.index];
+            if (url && !seenUrls.has(url)) {
+              seenUrls.add(url);
+              prevPhotos.push({ url, legenda: m.legenda || 'Evidência anterior' });
+            }
+          }
+        });
+      }
+
+      const anyOriginPhotosInTable = fotos.some(
+        f => f.auditoriaId === originAudit.id || (originAudit.codigo && f.auditoriaId === originAudit.codigo)
+      );
+      if (
+        prevPhotos.length === 0 &&
+        !anyOriginPhotosInTable &&
+        (!originAudit.fotosMapa || originAudit.fotosMapa.length === 0) &&
+        originAudit.fotos &&
+        originAudit.fotos.length > 0
+      ) {
+        const auditActiveReqs = requisitos.filter(
+          r => r.ativo && (r.setoresAplicaveis.includes('TODOS') || r.setoresAplicaveis.includes(originAudit.setorId || ''))
+        );
+        const nonConfOrObsReqs = auditActiveReqs.filter(r => {
+          const itm = itens.find(
+            i =>
+              (i.auditoriaId === originAudit.id || (originAudit.codigo && i.auditoriaId === originAudit.codigo)) &&
+              (i.requisitoId === r.id || i.requisitoId === r.codigo)
+          );
+          return itm && (itm.observacoes?.trim() || itm.avaliacao !== 'Atende Totalmente');
+        });
+        const reqIdx = nonConfOrObsReqs.findIndex(r => r.id === reqId || (reqCode && r.codigo === reqCode));
+        if (nonConfOrObsReqs.length <= 1) {
+          originAudit.fotos.forEach((url, idx) => {
+            if (url && !seenUrls.has(url)) {
+              seenUrls.add(url);
+              prevPhotos.push({ url, legenda: `Evidência anterior ${idx + 1}` });
+            }
+          });
+        } else if (reqIdx >= 0 && nonConfOrObsReqs.length === originAudit.fotos.length) {
+          const url = originAudit.fotos[reqIdx];
+          if (url && !seenUrls.has(url)) {
+            seenUrls.add(url);
+            prevPhotos.push({ url, legenda: 'Evidência anterior' });
+          }
+        }
+      }
+
+      if (!map[reqId]) map[reqId] = [];
+      map[reqId].push({
+        plan,
+        audit: originAudit,
+        prazoIso,
+        prazoFormatted: formatIsoToBrDate(prazoIso),
+        auditDateFormatted: comparisonDateFormatted,
+        isAuditDateToday,
+        daysRemaining: calculateDaysBetweenIso(comparisonDate, prazoIso),
+        desvioTexto,
+        observacaoAnterior,
+        acaoTexto,
+        photos: prevPhotos
+      });
+    });
+
+    Object.keys(map).forEach(reqId => {
+      map[reqId].sort((a, b) => {
+        const auditCmp = (b.audit.dataAuditoria || '').localeCompare(a.audit.dataAuditoria || '');
+        if (auditCmp !== 0) return auditCmp;
+        return b.prazoIso.localeCompare(a.prazoIso);
+      });
+    });
+
+    return map;
+  }, [planos, auditorias, itens, fotos, setores, requisitos, selectedSectorId, auditDate, editingAuditId]);
 
   // Se o formulário abriu usando fallback antes do Firestore terminar de carregar 'fives_photos',
   // redistribui automaticamente assim que os registros reais chegarem (se o usuário ainda não editou fotos)
@@ -1558,6 +1755,156 @@ export const FiveSAudits: React.FC<FiveSAuditsProps> = ({
                         ))}
                       </div>
                     </div>
+
+                    {/* Cartão de Plano Anterior no Prazo */}
+                    {(inDeadlinePlansByReqId[req.id] || []).length > 0 && (() => {
+                      const activePlansForReq = inDeadlinePlansByReqId[req.id];
+                      const primaryPlan = activePlansForReq[0];
+                      const isCollapsed = Boolean(collapsedActivePlans[req.id]);
+                      const formatDaysRelativeToAudit = (entry: ActivePriorPlanInfo) => {
+                        if (entry.isAuditDateToday) {
+                          if (entry.daysRemaining === 0) return 'Vence hoje';
+                          return entry.daysRemaining === 1 ? '1 dia restante' : `${entry.daysRemaining} dias restantes`;
+                        }
+                        if (entry.daysRemaining === 0) {
+                          return `Vencia na data da auditoria (${entry.auditDateFormatted})`;
+                        }
+                        const unit = entry.daysRemaining === 1 ? 'dia' : 'dias';
+                        return `${entry.daysRemaining} ${unit} após a auditoria (${entry.auditDateFormatted})`;
+                      };
+                      const daysLabel = formatDaysRelativeToAudit(primaryPlan);
+
+                      return (
+                        <div className="rounded-xl border border-amber-300/90 dark:border-amber-700/60 bg-amber-50/75 dark:bg-amber-950/20 overflow-hidden">
+                          <button
+                            type="button"
+                            onClick={() => setCollapsedActivePlans(prev => ({ ...prev, [req.id]: !prev[req.id] }))}
+                            className="w-full px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-left hover:bg-amber-100/50 dark:hover:bg-amber-900/20 transition-colors cursor-pointer"
+                          >
+                            <div className="flex flex-wrap items-center gap-2">
+                              <span className="inline-flex items-center gap-1 text-[10px] font-black uppercase tracking-wide text-amber-800 dark:text-amber-300">
+                                <Clock className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400 shrink-0" />
+                                Plano Anterior no Prazo
+                                {activePlansForReq.length > 1 ? ` (${activePlansForReq.length})` : ''}
+                              </span>
+                              <span className="px-2 py-0.5 rounded bg-amber-500/15 border border-amber-400/40 text-[10px] font-bold font-mono text-amber-900 dark:text-amber-200">
+                                Prazo: {primaryPlan.prazoFormatted} • {daysLabel}
+                              </span>
+                              <span className={`px-2 py-0.5 rounded text-[9px] font-bold ${
+                                primaryPlan.plan.status === 'Atrasado'
+                                  ? 'bg-rose-100 text-rose-700 dark:bg-rose-900/40 dark:text-rose-300'
+                                  : primaryPlan.plan.status === 'Em Andamento'
+                                    ? 'bg-sky-100 text-sky-700 dark:bg-sky-900/40 dark:text-sky-300'
+                                    : 'bg-slate-200/80 text-slate-700 dark:bg-slate-800 dark:text-slate-300'
+                              }`}>
+                                {primaryPlan.plan.status === 'Atrasado' ? 'Status atual: Atrasado' : primaryPlan.plan.status}
+                              </span>
+                            </div>
+
+                            <div className="flex items-center gap-2 text-[10px] text-amber-800/80 dark:text-amber-300/80 font-semibold">
+                              {primaryPlan.photos.length > 0 && (
+                                <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-white/70 dark:bg-slate-900/50 border border-amber-200 dark:border-amber-800/60">
+                                  <ImageIcon className="w-3 h-3" />
+                                  {primaryPlan.photos.length} {primaryPlan.photos.length === 1 ? 'foto anterior' : 'fotos anteriores'}
+                                </span>
+                              )}
+                              <span className="font-mono hidden sm:inline">
+                                {primaryPlan.audit.codigo} ({formatIsoToBrDate(primaryPlan.audit.dataAuditoria)})
+                              </span>
+                              {isCollapsed ? <ChevronDown className="w-3.5 h-3.5" /> : <ChevronUp className="w-3.5 h-3.5" />}
+                            </div>
+                          </button>
+
+                          {!isCollapsed && (
+                            <div className="px-3 pb-3 pt-2 border-t border-amber-200/70 dark:border-amber-800/40 space-y-3">
+                              {activePlansForReq.map((entry, idx) => {
+                                const entryDaysLabel = formatDaysRelativeToAudit(entry);
+
+                                return (
+                                  <div
+                                    key={entry.plan.id}
+                                    className={`${idx > 0 ? 'pt-3 border-t border-amber-200/60 dark:border-amber-800/40' : ''} space-y-2.5`}
+                                  >
+                                    {activePlansForReq.length > 1 && (
+                                      <div className="flex flex-wrap items-center gap-2 text-[10px] font-bold text-amber-900 dark:text-amber-200">
+                                        <span className="font-mono">{entry.audit.codigo} ({formatIsoToBrDate(entry.audit.dataAuditoria)})</span>
+                                        <span>•</span>
+                                        <span className="font-mono">Prazo: {entry.prazoFormatted} ({entryDaysLabel})</span>
+                                        <span>•</span>
+                                        <span>{entry.plan.status === 'Atrasado' ? 'Status atual: Atrasado' : entry.plan.status}</span>
+                                      </div>
+                                    )}
+
+                                    <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5 text-[11px]">
+                                      <div className="bg-white/85 dark:bg-slate-900/70 border border-amber-200/80 dark:border-amber-800/50 rounded-lg p-2.5 space-y-1">
+                                        <div className="flex items-center justify-between gap-2">
+                                          <span className="text-[9px] font-black uppercase text-slate-400">Ocorrência / Desvio Anterior</span>
+                                          <span className="text-[9px] font-mono text-slate-400">
+                                            {entry.audit.codigo} • {formatIsoToBrDate(entry.audit.dataAuditoria)}
+                                          </span>
+                                        </div>
+                                        <p className="text-slate-700 dark:text-slate-200 leading-relaxed">
+                                          {entry.observacaoAnterior || entry.desvioTexto || 'Sem descrição detalhada do desvio.'}
+                                        </p>
+                                      </div>
+
+                                      <div className="bg-white/85 dark:bg-slate-900/70 border border-amber-200/80 dark:border-amber-800/50 rounded-lg p-2.5 space-y-1">
+                                        <div className="flex items-center justify-between gap-2">
+                                          <span className="text-[9px] font-black uppercase text-slate-400">Ação Corretiva no Plano</span>
+                                          {entry.plan.responsavel && (
+                                            <span className="inline-flex items-center gap-1 text-[9px] font-bold text-slate-500 dark:text-slate-400">
+                                              <User className="w-2.5 h-2.5" />
+                                              {entry.plan.responsavel}
+                                            </span>
+                                          )}
+                                        </div>
+                                        <p className={`leading-relaxed ${entry.acaoTexto ? 'text-slate-700 dark:text-slate-200' : 'text-slate-400 italic'}`}>
+                                          {entry.acaoTexto || 'Ação corretiva ainda não preenchida no plano.'}
+                                        </p>
+                                      </div>
+                                    </div>
+
+                                    {entry.photos.length > 0 && (
+                                      <div className="space-y-1">
+                                        <span className="block text-[9px] font-bold uppercase text-amber-800/80 dark:text-amber-300/80">
+                                          Evidências Anteriores (clique para ampliar e comparar)
+                                        </span>
+                                        <div className="flex flex-wrap gap-2">
+                                          {entry.photos.map((photo, pIdx) => (
+                                            <button
+                                              key={`${entry.plan.id}-photo-${pIdx}`}
+                                              type="button"
+                                              onClick={() => setLightboxImage(photo.url)}
+                                              className="relative group w-16 h-16 rounded-lg overflow-hidden border border-amber-300 dark:border-amber-700 bg-black shrink-0 shadow-xs cursor-pointer"
+                                              title={`${photo.legenda} — clique para ampliar`}
+                                            >
+                                              <DriveImage
+                                                url={photo.url}
+                                                accessToken={accessToken}
+                                                googleOAuthToken={googleOAuthToken}
+                                                className="w-full h-full object-cover group-hover:scale-105 transition-transform"
+                                                alt={photo.legenda}
+                                              />
+                                              <div className="absolute inset-0 bg-black/0 group-hover:bg-black/25 transition-colors flex items-center justify-center">
+                                                <Eye className="w-4 h-4 text-white opacity-0 group-hover:opacity-100 transition-opacity drop-shadow" />
+                                              </div>
+                                            </button>
+                                          ))}
+                                        </div>
+                                      </div>
+                                    )}
+                                  </div>
+                                );
+                              })}
+
+                              <p className="text-[10px] text-amber-900/80 dark:text-amber-300/85 font-medium pt-0.5">
+                                Compare com o cenário atual: se for a mesma ocorrência já tratada neste plano dentro do prazo, remova a evidência desta auditoria e ajuste a avaliação do requisito antes de finalizar.
+                              </p>
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })()}
 
                     {/* Observations & Corrective Suggestion fields */}
                     <div className="grid grid-cols-1 md:grid-cols-2 gap-4 pt-1">
