@@ -35,6 +35,9 @@ class FiveSPhotosRepositoryClass extends BaseRepository<Fotografia5S> {
 
   protected mapRecord(rec: any): Fotografia5S {
     const avaliacao = this.normalizeAvaliacao(rec.avaliacao);
+    const sugestaoCorretiva = typeof rec.sugestaoCorretiva === 'string' && rec.sugestaoCorretiva.trim()
+      ? rec.sugestaoCorretiva.trim()
+      : undefined;
     return {
       id: rec.id,
       itemAuditadoId: rec.itemAuditadoId || rec.item_auditado_id || '',
@@ -45,12 +48,16 @@ class FiveSPhotosRepositoryClass extends BaseRepository<Fotografia5S> {
       data: rec.data || new Date().toISOString(),
       usuario: rec.usuario || '',
       observacoes: rec.observacoes || '',
-      ...(avaliacao ? { avaliacao } : {})
+      ...(avaliacao ? { avaliacao } : {}),
+      ...(sugestaoCorretiva ? { sugestaoCorretiva } : {})
     };
   }
 
   protected mapToPayload(data: Partial<Fotografia5S>): any {
     const avaliacao = this.normalizeAvaliacao(data.avaliacao);
+    const sugestaoCorretiva = typeof data.sugestaoCorretiva === 'string' && data.sugestaoCorretiva.trim()
+      ? data.sugestaoCorretiva.trim()
+      : undefined;
     return {
       itemAuditadoId: data.itemAuditadoId || '',
       requisitoId: data.requisitoId || '',
@@ -60,7 +67,8 @@ class FiveSPhotosRepositoryClass extends BaseRepository<Fotografia5S> {
       data: data.data || new Date().toISOString(),
       usuario: data.usuario || '',
       observacoes: data.observacoes || '',
-      ...(avaliacao ? { avaliacao } : {})
+      ...(avaliacao ? { avaliacao } : {}),
+      ...(sugestaoCorretiva ? { sugestaoCorretiva } : {})
     };
   }
 

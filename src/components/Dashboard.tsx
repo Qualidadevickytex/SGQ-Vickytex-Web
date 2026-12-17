@@ -39,7 +39,13 @@ import {
 } from 'lucide-react';
 import { Documento, ActivityLog, Auditoria, NaoConformidade, PlanoAcao, RiscoOportunidade, Auditoria5S, Equipamento, ColaboradorCompetencia } from '../types';
 import { Classificacao5S } from '../types/fiveS';
-import { getClassificacoes, getClassificationForIndex, subscribeStoreKey } from '../utils/fiveSStore';
+import {
+  getClassificacoes,
+  getClassificationForIndex,
+  subscribeStoreKey,
+  isLegacyFivePointScaleAudit,
+  normalizeFiveSScoreValue
+} from '../utils/fiveSStore';
 import { PersonalizacaoGeral } from '../utils/mockData';
 
 const get5SClassificationVisual = (cor?: string) => {
@@ -216,8 +222,9 @@ export const Dashboard: React.FC<DashboardProps> = ({
   const finished5s = list5s.filter(a => a.status === 'Finalizada');
   const compliance5sPercentage = finished5s.length > 0 
     ? Math.round(finished5s.reduce((acc, a) => {
-        const value = a.mediaGeral <= 5 ? a.mediaGeral * 20 : a.mediaGeral;
-        return acc + value;
+        const isLegacy = isLegacyFivePointScaleAudit(a);
+        const raw = a.indiceConformidade !== undefined ? a.indiceConformidade : a.mediaGeral;
+        return acc + normalizeFiveSScoreValue(raw, isLegacy);
       }, 0) / finished5s.length) 
     : 0;
   const average5s = Number(((compliance5sPercentage / 100) * 5).toFixed(1));
@@ -294,11 +301,6 @@ export const Dashboard: React.FC<DashboardProps> = ({
   const monthNamesShort = ['Jan', 'Fev', 'Mar', 'Abr', 'Mai', 'Jun', 'Jul', 'Ago', 'Set', 'Out', 'Nov', 'Dez'];
   const monthNamesFull = ['Janeiro', 'Fevereiro', 'Março', 'Abril', 'Maio', 'Junho', 'Julho', 'Agosto', 'Setembro', 'Outubro', 'Novembro', 'Dezembro'];
 
-  const normalize5sScore = (val?: number) => {
-    const n = typeof val === 'number' ? val : 0;
-    return n <= 5 ? n * 20 : n;
-  };
-
   const monthly5sMap = new Map<string, {
     sumMedia: number;
     sumSeiri: number;
@@ -314,6 +316,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
     const ym = audit.dataAuditoria.slice(0, 7); // YYYY-MM
     if (!/^\d{4}-\d{2}$/.test(ym)) return;
 
+    const isLegacy = isLegacyFivePointScaleAudit(audit);
     const rawIndex = audit.indiceConformidade !== undefined ? audit.indiceConformidade : audit.mediaGeral;
     const entry = monthly5sMap.get(ym) || {
       sumMedia: 0,
@@ -325,12 +328,12 @@ export const Dashboard: React.FC<DashboardProps> = ({
       count: 0
     };
 
-    entry.sumMedia += normalize5sScore(rawIndex);
-    entry.sumSeiri += normalize5sScore(audit.seiri);
-    entry.sumSeiton += normalize5sScore(audit.seiton);
-    entry.sumSeiso += normalize5sScore(audit.seiso);
-    entry.sumSeiketsu += normalize5sScore(audit.seiketsu);
-    entry.sumShitsuke += normalize5sScore(audit.shitsuke);
+    entry.sumMedia += normalizeFiveSScoreValue(rawIndex, isLegacy);
+    entry.sumSeiri += normalizeFiveSScoreValue(audit.seiri, isLegacy);
+    entry.sumSeiton += normalizeFiveSScoreValue(audit.seiton, isLegacy);
+    entry.sumSeiso += normalizeFiveSScoreValue(audit.seiso, isLegacy);
+    entry.sumSeiketsu += normalizeFiveSScoreValue(audit.seiketsu, isLegacy);
+    entry.sumShitsuke += normalizeFiveSScoreValue(audit.shitsuke, isLegacy);
     entry.count += 1;
 
     monthly5sMap.set(ym, entry);

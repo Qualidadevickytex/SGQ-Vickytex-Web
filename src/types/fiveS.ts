@@ -94,6 +94,7 @@ export interface Fotografia5S {
   usuario: string;
   observacoes?: string;
   avaliacao?: AvaliacaoEvidencia5S;
+  sugestaoCorretiva?: string;
 }
 
 export interface PlanoAcao5S {
@@ -143,6 +144,8 @@ export interface Auditoria5S {
     legenda?: string;
     fotoId?: string;
     avaliacao?: AvaliacaoEvidencia5S;
+    observacoes?: string;
+    sugestaoCorretiva?: string;
   }[]; // Mapeamento de cada foto para seu requisito de origem
   linkDrive?: string;
 

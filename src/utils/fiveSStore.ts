@@ -396,7 +396,9 @@ export const setStoreData = <T>(key: string, data: T): void => {
           prev.itemAuditadoId !== photo.itemAuditadoId ||
           prev.legenda !== photo.legenda ||
           prev.auditoriaId !== photo.auditoriaId ||
-          prev.avaliacao !== photo.avaliacao;
+          prev.avaliacao !== photo.avaliacao ||
+          (prev.observacoes || '') !== (photo.observacoes || '') ||
+          (prev.sugestaoCorretiva || '') !== (photo.sugestaoCorretiva || '');
 
         if (changed) {
           pendingPhotoDeletes.delete(photo.id);
@@ -441,6 +443,33 @@ export const getClassificationForIndex = (index: number, classifications: Classi
   if (matched) return matched;
   // Fallback
   return classifications.sort((a,b) => a.min - b.min)[0];
+};
+
+/**
+ * Detects genuinely legacy 0-5 scale audits (no pontuacaoMaxima/indiceConformidade and all scores <= 5).
+ * Prevents modern 0-100% audits that happen to score <= 5% from being multiplied by 20.
+ */
+export const isLegacyFivePointScaleAudit = (audit: Partial<Auditoria5S>): boolean => {
+  if (!audit) return false;
+  if (audit.pontuacaoMaxima !== undefined || audit.indiceConformidade !== undefined) {
+    return false;
+  }
+  const scores = [
+    audit.seiri,
+    audit.seiton,
+    audit.seiso,
+    audit.seiketsu,
+    audit.shitsuke,
+    audit.mediaGeral
+  ].filter((v): v is number => typeof v === 'number' && !Number.isNaN(v));
+
+  if (scores.length === 0) return false;
+  return !scores.some(v => v > 5) && scores.some(v => v > 0);
+};
+
+export const normalizeFiveSScoreValue = (val: number | undefined, isLegacyScale: boolean): number => {
+  const num = typeof val === 'number' && !Number.isNaN(val) ? val : 0;
+  return isLegacyScale && num <= 5 ? Math.round(num * 20) : num;
 };
 
 const PHOTO_EVALUATION_SEVERITY_RANK: Record<AvaliacaoEvidencia5S, number> = {

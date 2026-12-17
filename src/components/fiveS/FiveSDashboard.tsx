@@ -45,7 +45,12 @@ import {
   CicloAuditoria,
   PlanoAcao5S
 } from '../../types/fiveS';
-import { getClassificationForIndex, getLocalTodayIso } from '../../utils/fiveSStore';
+import {
+  getClassificationForIndex,
+  getLocalTodayIso,
+  isLegacyFivePointScaleAudit,
+  normalizeFiveSScoreValue
+} from '../../utils/fiveSStore';
 import { PersonalizacaoGeral } from '../../utils/mockData';
 
 const ACTION_PLAN_COLORS = {
@@ -123,22 +128,30 @@ export const FiveSDashboard: React.FC<FiveSDashboardProps> = ({
       if (sectorMatched) setorId = sectorMatched.id;
     }
     
-    // 2. Resolve cycle ID dynamically if missing
-    const cicloId = a.cicloId || 'ciclo-1';
+    // 2. Resolve cycle ID dynamically if missing or unmatched
+    let resolvedCicloId = a.cicloId;
+    if ((!resolvedCicloId || (ciclos.length > 0 && !ciclos.some(c => c.id === resolvedCicloId))) && a.dataAuditoria) {
+      const byDate = ciclos.find(
+        c => c.dataInicio && c.dataFim && a.dataAuditoria >= c.dataInicio && a.dataAuditoria <= c.dataFim
+      );
+      if (byDate) resolvedCicloId = byDate.id;
+    }
+    const cicloId = resolvedCicloId || 'ciclo-1';
+
+    const isLegacy = isLegacyFivePointScaleAudit(a);
+    const rawIndice = a.indiceConformidade !== undefined ? a.indiceConformidade : a.mediaGeral;
 
     return {
       ...a,
       setorId,
       cicloId,
-      seiri: a.seiri <= 5 ? Math.round(a.seiri * 20) : a.seiri,
-      seiton: a.seiton <= 5 ? Math.round(a.seiton * 20) : a.seiton,
-      seiso: a.seiso <= 5 ? Math.round(a.seiso * 20) : a.seiso,
-      seiketsu: a.seiketsu <= 5 ? Math.round(a.seiketsu * 20) : a.seiketsu,
-      shitsuke: a.shitsuke <= 5 ? Math.round(a.shitsuke * 20) : a.shitsuke,
-      mediaGeral: a.mediaGeral <= 5 ? Math.round(a.mediaGeral * 20) : a.mediaGeral,
-      indiceConformidade: a.indiceConformidade !== undefined 
-        ? (a.indiceConformidade <= 5 ? Math.round(a.indiceConformidade * 20) : a.indiceConformidade)
-        : (a.mediaGeral <= 5 ? Math.round(a.mediaGeral * 20) : a.mediaGeral)
+      seiri: normalizeFiveSScoreValue(a.seiri, isLegacy),
+      seiton: normalizeFiveSScoreValue(a.seiton, isLegacy),
+      seiso: normalizeFiveSScoreValue(a.seiso, isLegacy),
+      seiketsu: normalizeFiveSScoreValue(a.seiketsu, isLegacy),
+      shitsuke: normalizeFiveSScoreValue(a.shitsuke, isLegacy),
+      mediaGeral: normalizeFiveSScoreValue(a.mediaGeral, isLegacy),
+      indiceConformidade: normalizeFiveSScoreValue(rawIndice, isLegacy)
     };
   });
 
@@ -181,8 +194,49 @@ export const FiveSDashboard: React.FC<FiveSDashboardProps> = ({
     };
   });
 
-  // --- 3. SECTOR RANKING ---
-  // Get latest finalized audit for each sector (apenas setores ativos e elegíveis para o ranking)
+  // --- 3. SECTOR RANKING (defaulting to latest active cycle, switchable) ---
+  const todayIsoForCycles = getLocalTodayIso();
+
+  const sortedRankingCycles = useMemo(() => {
+    return [...ciclos].sort((a, b) => {
+      const keyB = b.dataFim || b.dataInicio || '';
+      const keyA = a.dataFim || a.dataInicio || '';
+      return keyB.localeCompare(keyA);
+    });
+  }, [ciclos]);
+
+  const defaultRankingCycleId = useMemo(() => {
+    if (sortedRankingCycles.length === 0) return 'TODOS';
+    const activeCycles = sortedRankingCycles.filter(c => c.ativo);
+    if (activeCycles.length > 0) {
+      const inPeriodActive = activeCycles.find(
+        c => c.dataInicio && c.dataFim && todayIsoForCycles >= c.dataInicio && todayIsoForCycles <= c.dataFim
+      );
+      return (inPeriodActive || activeCycles[0]).id;
+    }
+    return sortedRankingCycles[0].id;
+  }, [sortedRankingCycles, todayIsoForCycles]);
+
+  const [selectedRankingCycleId, setSelectedRankingCycleId] = useState<string>('');
+  const effectiveRankingCycleId =
+    selectedRankingCycleId === 'TODOS' ||
+    (selectedRankingCycleId && ciclos.some(c => c.id === selectedRankingCycleId))
+      ? selectedRankingCycleId
+      : defaultRankingCycleId;
+
+  const selectedRankingCycle = useMemo(
+    () => ciclos.find(c => c.id === effectiveRankingCycleId) || null,
+    [ciclos, effectiveRankingCycleId]
+  );
+
+  const rankingAudits = useMemo(() => {
+    if (!effectiveRankingCycleId || effectiveRankingCycleId === 'TODOS') {
+      return finalizedAudits;
+    }
+    return finalizedAudits.filter(a => a.cicloId === effectiveRankingCycleId);
+  }, [finalizedAudits, effectiveRankingCycleId]);
+
+  // Get latest finalized audit within the selected cycle for each eligible active sector
   const sectorRanking = useMemo(() => {
     return setores
       .filter(s => s.ativo && s.participaRanking !== false)
@@ -204,7 +258,7 @@ export const FiveSDashboard: React.FC<FiveSDashboardProps> = ({
           const subSectorScores: { sectorName: string; score: number; date: string }[] = [];
 
           targetSectorIds.forEach(secId => {
-            const secAudits = finalizedAudits.filter(a => 
+            const secAudits = rankingAudits.filter(a => 
               a.setorId === secId || 
               (setores.find(s => s.id === secId)?.nome.toLowerCase() === (a.setor || '').toLowerCase())
             );
@@ -235,7 +289,7 @@ export const FiveSDashboard: React.FC<FiveSDashboardProps> = ({
           }
         }
 
-        const sectorAudits = finalizedAudits.filter(a => a.setorId === sector.id || (sector.nome.toLowerCase() === (a.setor || '').toLowerCase()));
+        const sectorAudits = rankingAudits.filter(a => a.setorId === sector.id || (sector.nome.toLowerCase() === (a.setor || '').toLowerCase()));
         const hasAudit = sectorAudits.length > 0;
         let score = 0;
         let date = 'N/A';
@@ -263,7 +317,7 @@ export const FiveSDashboard: React.FC<FiveSDashboardProps> = ({
         if (!a.hasAudit && b.hasAudit) return 1;
         return b.score - a.score;
       });
-  }, [setores, finalizedAudits]);
+  }, [setores, rankingAudits]);
 
   const excludedRankingCount = useMemo(() => {
     return setores.filter(s => s.ativo && s.participaRanking === false).length;
@@ -877,14 +931,16 @@ export const FiveSDashboard: React.FC<FiveSDashboardProps> = ({
         
         {/* Sector Ranking List */}
         <div className="col-span-12 md:col-span-7 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 space-y-4">
-          <div className="flex items-center justify-between">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
             <div>
               <h3 className="text-xs font-black text-[#0B3A63] dark:text-sky-400 uppercase tracking-wider flex items-center space-x-1">
                 <Trophy className="w-4 h-4 text-amber-500" />
                 <span>Ranking de Excelência 5S</span>
               </h3>
               <p className="text-[10px] text-slate-400">
-                Última avaliação de cada setor elegível para o ranking
+                {selectedRankingCycle
+                  ? `Ciclo: ${selectedRankingCycle.nome}`
+                  : 'Última avaliação de cada setor elegível para o ranking'}
                 {excludedRankingCount > 0 ? (
                   <span className="ml-1 text-slate-400 font-medium">({sectorRanking.length} no ranking • {excludedRankingCount} fora do ranking)</span>
                 ) : (
@@ -892,9 +948,26 @@ export const FiveSDashboard: React.FC<FiveSDashboardProps> = ({
                 )}
               </p>
             </div>
-            <span className="text-[10px] font-mono bg-amber-500/10 text-amber-600 px-2.5 py-0.5 rounded-full font-bold">
-              Prêmio: {config.trofeuNomePremio || 'Troféu 5S'}
-            </span>
+            <div className="flex items-center gap-2 flex-wrap">
+              {sortedRankingCycles.length > 0 && (
+                <select
+                  value={effectiveRankingCycleId}
+                  onChange={(e) => setSelectedRankingCycleId(e.target.value)}
+                  className="bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg px-2.5 py-1 text-[10px] font-bold text-slate-700 dark:text-slate-200 cursor-pointer"
+                  title="Selecionar ciclo para visualizar no ranking"
+                >
+                  {sortedRankingCycles.map(c => (
+                    <option key={c.id} value={c.id}>
+                      {c.nome}{c.id === defaultRankingCycleId ? ' (Vigente)' : ''}
+                    </option>
+                  ))}
+                  <option value="TODOS">Todos os ciclos</option>
+                </select>
+              )}
+              <span className="text-[10px] font-mono bg-amber-500/10 text-amber-600 px-2.5 py-0.5 rounded-full font-bold whitespace-nowrap">
+                Prêmio: {config.trofeuNomePremio || 'Troféu 5S'}
+              </span>
+            </div>
           </div>
 
           <div className="divide-y divide-slate-100 dark:divide-slate-800 border border-slate-100 dark:border-slate-800 rounded-xl overflow-hidden text-xs">
